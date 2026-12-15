@@ -26,6 +26,8 @@ const _SEL_CTX_MEDITATE := 6
 const _SEL_CTX_LOOT := 7
 const _SEL_CTX_TRADE := 8
 const _DEFAULT_MERCHANT_ID := &"default_merchant"
+const _NPC_TALK_RANGE_PX := 72.0
+const _PORTAL_PARTY_SPACING_PX := 40.0
 
 @onready var _world_viewport: SubViewport = %WorldViewport
 @onready var _world_viewport_container: SubViewportContainer = %WorldViewportContainer
@@ -115,7 +117,7 @@ const _PROGRESSION_ROW_MIN_HEIGHT_PX := 42
 const _PROGRESSION_RAISE_BTN_MIN_HEIGHT_PX := 32
 var _tab_button_group: ButtonGroup = ButtonGroup.new()
 var _tab_index: int = 0
-const _AUTOMATION_PANEL_REVISION: int = 8
+const _AUTOMATION_PANEL_REVISION: int = 9
 var _automation_tab_built_revision: int = 0
 var _opt_follow_target: OptionButton = null
 var _opt_automation_task: OptionButton = null
@@ -131,12 +133,16 @@ var _option_popup_theme: Theme
 var _quest: QuestSystem
 var _merchant: MerchantSystem = null
 var _trade: TradeSystem = null
+var _map_transition: MapTransitionSystem = null
 var _support_profile_list: AutomationSupportProfileList = null
 ## Optional runtime-added profiles from Apply preset (supporter / ally pairs).
 var _support_profiles_runtime: Array = []
 var _support_cool_downs_ms: Dictionary = {}
 var _combat: CombatSystem = null
 var _actors_root: Node2D = null
+var _world_map_node: Node = null
+var _current_map_id: StringName = WorldCatalog.START_MAP_ID
+var _portal_travel_lock: bool = false
 ## character_id -> CharacterBody2D (world presence)
 var _world_actor_by_id: Dictionary = {}
 var _corpse_node_by_id: Dictionary = {}
@@ -198,7 +204,7 @@ func _ready() -> void:
 	_connect_character_bar_widgets()
 	_apply_tab_index(0, false)
 	_refresh_automation_status()
-	_hud_zone.text = "Zone: placeholder"
+	_refresh_zone_label()
 	if _world_viewport_container != null:
 		_world_viewport_container.gui_input.connect(_on_world_viewport_container_gui_input)
 	if _bb_btn_equip != null:
@@ -594,12 +600,16 @@ func bind_quest_system(system: QuestSystem) -> void:
 
 func bind_merchant_system(merchant: MerchantSystem) -> void:
 	_merchant = merchant
-	_spawn_default_merchant_marker()
+	_register_map_merchants()
 
 
 func bind_trade_system(trade: TradeSystem) -> void:
 	_trade = trade
 	_sync_trade_positions_from_world()
+
+
+func bind_map_transition_system(system: MapTransitionSystem) -> void:
+	_map_transition = system
 
 
 func _on_quest_state_changed(_qid: StringName, _st: int) -> void:
@@ -1314,7 +1324,7 @@ func bind_inventory_ui(
 		)
 	if not _boot_combat_hint_logged and _focus_character_id != &"":
 		_append_command_feed(
-			"[combat] Press E near a red square to melee (training dummies).",
+			"[world] Press E near an NPC to talk; E attacks when an enemy is the target.",
 			_focus_character_id,
 		)
 		_boot_combat_hint_logged = true
@@ -1338,8 +1348,45 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if k.physical_keycode != KEY_E:
 		return
-	if _try_melee_for_focus():
+	if _try_interact_or_attack_for_focus():
 		get_viewport().set_input_as_handled()
+
+
+func _try_interact_or_attack_for_focus() -> bool:
+	## Enemy selection / nearest hostile in range wins; otherwise talk to a nearby NPC.
+	if _selection_portrait_source == "world" and _selection_world_kind == "enemy":
+		return _try_melee_for_focus()
+	var focus_body: Node2D = _world_actor_by_id.get(_focus_character_id) as Node2D
+	if focus_body == null:
+		return _try_melee_for_focus()
+	var npc: Node2D = _find_nearest_npc(focus_body.global_position, _NPC_TALK_RANGE_PX)
+	var enemy: Node2D = _find_nearest_enemy(focus_body.global_position)
+	var enemy_in_range := false
+	if enemy != null:
+		enemy_in_range = (
+			focus_body.global_position.distance_to(enemy.global_position) <= _MELEE_RANGE_PX
+		)
+	if npc != null and not enemy_in_range:
+		return _talk_to_npc_node(npc)
+	if _selection_world_kind == "npc" and npc != null:
+		return _talk_to_npc_node(npc)
+	return _try_melee_for_focus()
+
+
+func _find_nearest_npc(from_global: Vector2, max_range: float = _NPC_TALK_RANGE_PX) -> Node2D:
+	var best: Node2D = null
+	var best_d2: float = max_range * max_range
+	for n in get_tree().get_nodes_in_group(&"world_npcs"):
+		if not (n is Node2D):
+			continue
+		var n2d: Node2D = n as Node2D
+		if _world_viewport != null and not _world_viewport.is_ancestor_of(n2d):
+			continue
+		var d2: float = from_global.distance_squared_to(n2d.global_position)
+		if d2 <= best_d2:
+			best_d2 = d2
+			best = n2d
+	return best
 
 
 func _find_nearest_enemy(from_global: Vector2) -> Node2D:
@@ -1465,6 +1512,11 @@ func _sync_automation_external_predicates() -> void:
 							cid,
 							at.data.get("loot_filter", {}) as Dictionary,
 						)
+				AutomationSystem.TaskType.NAVIGATE_MAP, AutomationSystem.TaskType.USE_PORTAL:
+					var dest_m := StringName(
+						str(at.data.get("target_map", at.data.get("map_id", "")))
+					)
+					at.data["external_done"] = dest_m != &"" and dest_m == _current_map_id
 				_:
 					pass
 
@@ -1582,7 +1634,7 @@ func _first_active_quest_id_or_default() -> StringName:
 		for qid in QuestSystem.QUEST_CATALOG.keys():
 			if _quest.get_state(qid) == QuestSystem.QuestState.ACTIVE:
 				return qid
-	return &"demo_gate"
+	return &"secure_the_gate"
 
 
 func _enemy_engaged_with_party_actor(enemy: Node, ally_id: StringName) -> bool:
@@ -1772,6 +1824,35 @@ func _on_assist_world_pulse(_runner_id: StringName, task: Variant) -> void:
 	var outcome: Dictionary = _perform_melee_against_node(cid, prey, true, "[assist]")
 	if bool(outcome.get("struck", false)):
 		at.data["assist_last_strike_ms"] = now
+
+
+func _on_travel_world_pulse(runner_id: StringName, task: Variant) -> void:
+	if task == null or not (task is AutomationSystem.AutomationTask):
+		return
+	var at: AutomationSystem.AutomationTask = task as AutomationSystem.AutomationTask
+	var target := StringName(str(at.data.get("target_map", at.data.get("map_id", ""))))
+	if target == &"":
+		return
+	if _current_map_id == target:
+		at.data["external_done"] = true
+		return
+	at.data["external_done"] = false
+	var cid: StringName = _resolve_runner_to_character_id(runner_id)
+	if cid == &"" or not _world_actor_by_id.has(cid):
+		return
+	if _focus_character_id != &"" and _world_actor_by_id.has(_focus_character_id):
+		cid = _focus_character_id
+	var hop: Dictionary = WorldCatalog.next_portal_toward(_current_map_id, target)
+	if hop.is_empty():
+		return
+	var portal_id: StringName = hop.get("portal_id", &"") as StringName
+	var goal: Vector2 = WorldCatalog.portal_position(_current_map_id, portal_id)
+	if _world_map_node != null and _world_map_node.has_method("get_portal_position"):
+		goal = _world_map_node.call("get_portal_position", portal_id) as Vector2
+	var node: Node = _world_actor_by_id[cid]
+	if node != null and node.has_method("set_hunt_navigation_active"):
+		node.set_hunt_navigation_active(true)
+		node.update_hunt_navigation_goal(goal)
 
 
 func _perform_melee_exchange(
@@ -2000,10 +2081,23 @@ func _apply_pc_hit_on_enemy_node(
 				xp_award = int(xpv)
 			_spawn_enemy_corpse(best as Node2D)
 		_award_kill_experience_split(xp_award, attacker_id, to_feed, feed_prefix)
+		_notify_quest_enemy_killed(best)
 	_refresh_hud_vitals()
 	_refresh_party_cards()
 	_touch_selection_combat_activity(attacker_id, &"", best)
 	return outcome
+
+
+func _notify_quest_enemy_killed(enemy: Node) -> void:
+	if _quest == null or enemy == null:
+		return
+	var role := ""
+	if enemy.has_method("get_enemy_role"):
+		role = str(enemy.call("get_enemy_role"))
+	elif enemy.has_meta("role"):
+		role = str(enemy.get_meta("role"))
+	if role != "" and _quest.has_method("notify_enemy_killed"):
+		_quest.notify_enemy_killed(role)
 
 
 func _attack_cooldown_ms(character_id: StringName) -> int:
@@ -2424,7 +2518,22 @@ func _spawn_corpse_marker(corpse_id: StringName, world_position: Vector2, label:
 	_corpse_node_by_id[corpse_id] = node
 
 
+func _register_map_merchants() -> void:
+	_merchant_node_by_id.clear()
+	if _world_viewport == null:
+		return
+	for mo in get_tree().get_nodes_in_group(&"world_merchants"):
+		if not (mo is Node2D):
+			continue
+		if not _world_viewport.is_ancestor_of(mo):
+			continue
+		var mid: StringName = mo.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+		_merchant_node_by_id[mid] = mo
+
+
 func _spawn_default_merchant_marker() -> void:
+	## Bram on Millhaven is the default merchant; only fall back if the map has none.
+	_register_map_merchants()
 	if _actors_root == null or _merchant == null:
 		return
 	if _merchant_node_by_id.has(_DEFAULT_MERCHANT_ID):
@@ -2435,12 +2544,13 @@ func _spawn_default_merchant_marker() -> void:
 	node.name = "Merchant_%s" % String(_DEFAULT_MERCHANT_ID)
 	node.set_meta("merchant_id", _DEFAULT_MERCHANT_ID)
 	node.set_meta("label", "Merchant")
+	node.set_meta("npc_id", &"bram")
 	node.global_position = Vector2(168.0, 0.0)
 	node.add_to_group(&"world_merchants")
-	var glyph := Polygon2D.new()
-	glyph.polygon = PackedVector2Array([Vector2(0, -16), Vector2(14, 8), Vector2(-14, 8)])
-	glyph.color = Color(0.95, 0.78, 0.24, 1.0)
-	node.add_child(glyph)
+	node.add_to_group(&"world_npcs")
+	var fig := WorldFigure.new()
+	fig.set_kind("merchant")
+	node.add_child(fig)
 	_actors_root.add_child(node)
 	_merchant_node_by_id[_DEFAULT_MERCHANT_ID] = node
 
@@ -2540,6 +2650,11 @@ func bind_automation_system(
 			_automation.hunt_world_pulse.disconnect(_on_hunt_world_pulse)
 		if _automation.assist_world_pulse.is_connected(_on_assist_world_pulse):
 			_automation.assist_world_pulse.disconnect(_on_assist_world_pulse)
+		if (
+			_automation.has_signal("travel_world_pulse")
+			and _automation.travel_world_pulse.is_connected(_on_travel_world_pulse)
+		):
+			_automation.travel_world_pulse.disconnect(_on_travel_world_pulse)
 	_automation = system
 	if registry != null:
 		_registry = registry
@@ -2556,6 +2671,8 @@ func bind_automation_system(
 		_automation.status_logged.connect(_on_automation_status_logged)
 		_automation.hunt_world_pulse.connect(_on_hunt_world_pulse)
 		_automation.assist_world_pulse.connect(_on_assist_world_pulse)
+		if _automation.has_signal("travel_world_pulse"):
+			_automation.travel_world_pulse.connect(_on_travel_world_pulse)
 	_support_profile_list = (
 		load("res://data/default_automation_support_profiles.tres") as AutomationSupportProfileList
 	)
@@ -2837,23 +2954,185 @@ func _on_automation_status_logged(runner_id: StringName, message: String) -> voi
 
 
 func _mount_world() -> void:
-	var packed: PackedScene = load(GameConstants.PLACEHOLDER_MAP) as PackedScene
-	if packed == null:
-		push_error("MainShell: missing map at %s" % GameConstants.PLACEHOLDER_MAP)
+	_load_world_map(WorldCatalog.START_MAP_ID, &"", Vector2.ZERO, true)
+
+
+func _world_map_scene_path() -> String:
+	return GameConstants.WORLD_MAP
+
+
+func _refresh_zone_label() -> void:
+	if _hud_zone == null:
 		return
+	_hud_zone.text = "Zone: %s" % WorldCatalog.map_display_name(_current_map_id)
+
+
+func _load_world_map(
+	map_id: StringName,
+	arrival_portal: StringName = &"",
+	party_anchor: Vector2 = Vector2.ZERO,
+	initial: bool = false,
+) -> void:
+	var path: String = _world_map_scene_path()
+	var packed: PackedScene = load(path) as PackedScene
+	if packed == null:
+		packed = load(GameConstants.PLACEHOLDER_MAP) as PackedScene
+		if packed == null:
+			push_error("MainShell: missing world map at %s" % path)
+			return
+	var party_offsets: Dictionary = {}
+	var focus_pos := party_anchor
+	if not initial and _focus_character_id != &"" and _world_actor_by_id.has(_focus_character_id):
+		var focus_n: Node2D = _world_actor_by_id[_focus_character_id] as Node2D
+		if focus_n != null:
+			focus_pos = focus_n.global_position
+	for cid in _world_actor_by_id.keys():
+		var body: Node2D = _world_actor_by_id[cid] as Node2D
+		if body != null:
+			party_offsets[cid] = body.global_position - focus_pos
 	_world_actor_by_id.clear()
+	_corpse_node_by_id.clear()
+	_merchant_node_by_id.clear()
+	_actors_root = null
+	_world_map_node = null
 	for ch in _world_viewport.get_children():
-		ch.queue_free()
+		_world_viewport.remove_child(ch)
+		ch.free()
 	var instance: Node = packed.instantiate()
 	_world_viewport.add_child(instance)
-	_actors_root = null
+	_world_map_node = instance
+	if instance.has_method("configure"):
+		instance.call("configure", map_id)
+	_current_map_id = map_id
+	if instance.has_signal("portal_body_entered"):
+		if not instance.portal_body_entered.is_connected(_on_portal_body_entered):
+			instance.portal_body_entered.connect(_on_portal_body_entered)
 	if instance.has_method("get_actors_root"):
 		_actors_root = instance.call("get_actors_root") as Node2D
 	else:
 		var maybe_actors: Node = instance.get_node_or_null("Actors")
 		if maybe_actors is Node2D:
 			_actors_root = maybe_actors as Node2D
-	_spawn_default_merchant_marker()
+	_register_map_merchants()
+	if _merchant_node_by_id.is_empty():
+		_spawn_default_merchant_marker()
+	_sync_world_actors()
+	var spawn_at := Vector2.ZERO
+	if arrival_portal != &"":
+		if instance.has_method("get_portal_position"):
+			spawn_at = instance.call("get_portal_position", arrival_portal) as Vector2
+		else:
+			spawn_at = WorldCatalog.portal_position(map_id, arrival_portal)
+		spawn_at += Vector2(0.0, 48.0)
+	var i := 0
+	for cid2 in _world_actor_by_id.keys():
+		var wa: Node2D = _world_actor_by_id[cid2] as Node2D
+		if wa == null:
+			continue
+		var off: Vector2 = party_offsets.get(
+			cid2, Vector2(float(i) * _PORTAL_PARTY_SPACING_PX, 0.0)
+		)
+		if off.length() > 160.0:
+			off = Vector2(float(i) * _PORTAL_PARTY_SPACING_PX, 0.0)
+		wa.global_position = spawn_at + off
+		i += 1
+	_refresh_zone_label()
+	_portal_travel_lock = false
+	if _map_transition != null:
+		_map_transition.notify_loaded(map_id)
+
+
+func _on_portal_body_entered(
+	portal_id: StringName, to_map: StringName, arrival_portal: StringName, body: Node
+) -> void:
+	if _portal_travel_lock:
+		return
+	if body == null or not body.is_in_group(&"world_party_actors"):
+		return
+	var controlled := false
+	if body.get("is_controlled") == true:
+		controlled = true
+	var cid: StringName = _party_character_id_from_world_body(body as Node2D)
+	if not controlled and cid != _focus_character_id:
+		return
+	_travel_party_to_map(to_map, arrival_portal, portal_id)
+
+
+func _travel_party_to_map(
+	to_map: StringName, arrival_portal: StringName, from_portal: StringName = &""
+) -> void:
+	if to_map == &"" or to_map == _current_map_id:
+		return
+	_portal_travel_lock = true
+	var from_map: StringName = _current_map_id
+	if _map_transition != null:
+		_map_transition.request_transition(from_map, to_map, from_portal)
+	_load_world_map(to_map, arrival_portal, Vector2.ZERO, false)
+	if _quest != null and _quest.has_method("notify_travel"):
+		_quest.notify_travel(from_map, to_map)
+	if _focus_character_id != &"":
+		_append_command_feed(
+			"[travel] Arrived in %s." % WorldCatalog.map_display_name(to_map),
+			_focus_character_id,
+		)
+
+
+func _talk_to_npc_node(npc: Node2D) -> bool:
+	if npc == null or _quest == null:
+		return false
+	var npc_id: StringName = npc.get_meta("npc_id", &"") as StringName
+	if npc_id == &"":
+		return false
+	var result: Dictionary = {}
+	if _quest.has_method("talk_npc"):
+		result = _quest.call("talk_npc", npc_id) as Dictionary
+	for line in result.get("lines", []) as Array:
+		_append_command_feed("[talk] %s" % str(line), _focus_character_id)
+	var turn_id: StringName = result.get("ready_turn_in", &"") as StringName
+	if turn_id != &"":
+		_grant_quest_turn_in(turn_id)
+	if bool(result.get("opened_merchant", false)) or npc.is_in_group(&"world_merchants"):
+		var mid: StringName = npc.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+		_selection_world_kind = "merchant"
+		_selection_world_id = mid
+		_selection_world_node = npc
+		_selection_portrait_source = "world"
+		_refresh_selection_portrait()
+		if bool(result.get("opened_merchant", false)):
+			_open_merchant_trade_dialog(mid)
+	_rebuild_quest_panel()
+	return true
+
+
+func _grant_quest_turn_in(quest_id: StringName) -> void:
+	if _quest == null or quest_id == &"":
+		return
+	var rewards: Dictionary = {}
+	if _quest.has_method("turn_in"):
+		rewards = _quest.call("turn_in", quest_id) as Dictionary
+	elif _quest.has_method("get_rewards"):
+		rewards = _quest.call("get_rewards", quest_id) as Dictionary
+		_quest.complete(quest_id)
+	else:
+		_quest.complete(quest_id)
+	var cid: StringName = _focus_character_id
+	if cid == &"":
+		return
+	var xp: int = int(rewards.get("xp", 0))
+	if xp > 0 and _progression != null and _progression.has_method("add_total_experience"):
+		_progression.add_total_experience(cid, xp)
+		_append_command_feed("[quest] +%d xp" % xp, cid)
+	if _inventory != null:
+		for entry in rewards.get("items", []) as Array:
+			var d: Dictionary = entry as Dictionary
+			var item_id := StringName(str(d.get("item_id", "")))
+			var qty: int = maxi(1, int(d.get("quantity", 1)))
+			if item_id != &"":
+				_inventory.try_add_item(cid, item_id, qty)
+				_append_command_feed("[quest] Received %s x%d" % [String(item_id), qty], cid)
+	_rebuild_quest_panel()
+	_refresh_party_cards()
+	_refresh_hud_vitals()
 
 
 func _setup_hud_placeholders() -> void:
@@ -3202,6 +3481,34 @@ func _apply_follow_movement(_delta: float) -> void:
 							node.set_hunt_navigation_active(false)
 					else:
 						node.set_hunt_navigation_active(false)
+			elif (
+				at.type == AutomationSystem.TaskType.NAVIGATE_MAP
+				and not bool(at.data.get("sim_only", false))
+			):
+				if node is Node2D and node.has_method("set_hunt_navigation_active"):
+					var dest := StringName(
+						str(at.data.get("target_map", at.data.get("map_id", "")))
+					)
+					if dest != &"" and dest != _current_map_id:
+						var hop2: Dictionary = WorldCatalog.next_portal_toward(
+							_current_map_id, dest
+						)
+						if not hop2.is_empty():
+							var pid2: StringName = hop2.get("portal_id", &"") as StringName
+							var goal2: Vector2 = WorldCatalog.portal_position(_current_map_id, pid2)
+							if (
+								_world_map_node != null
+								and _world_map_node.has_method("get_portal_position")
+							):
+								goal2 = _world_map_node.call("get_portal_position", pid2) as Vector2
+							use_hunt_nav = true
+							node.set_hunt_navigation_active(true)
+							node.update_hunt_navigation_goal(goal2)
+						else:
+							node.set_hunt_navigation_active(false)
+					else:
+						node.set_hunt_navigation_active(false)
+						at.data["external_done"] = true
 			elif at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
 				var ally_var: Variant = at.data.get("ally_character_id", &"")
 				var ally_id: StringName = (
@@ -3657,6 +3964,7 @@ func _ensure_automation_tab_controls() -> void:
 		["Idle", AutomationSystem.TaskType.IDLE],
 		["Wait", AutomationSystem.TaskType.WAIT],
 		["Hunt", AutomationSystem.TaskType.HUNT],
+		["Travel to map", AutomationSystem.TaskType.NAVIGATE_MAP],
 		["Follow", AutomationSystem.TaskType.FOLLOW_CHARACTER],
 		["Assist combat", AutomationSystem.TaskType.ASSIST_COMBAT],
 		["Complete quest", AutomationSystem.TaskType.COMPLETE_QUEST],
@@ -3685,7 +3993,7 @@ func _ensure_automation_tab_controls() -> void:
 	_opt_automation_preset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for row in [
 		["— choose template —", 0],
-		["Melee: simulated hunt grind", 1],
+		["Travel Kingsroad + real hunt", 1],
 		["Follow backbone", 2],
 		["Follow + reactive support thresholds", 3],
 		["Vendor sell (merchant pipeline)", 4],
@@ -3840,6 +4148,12 @@ func _on_automation_add_to_queue() -> void:
 				return
 			t.priority = 2
 			t.data["hunt_kills_target"] = 1
+		AutomationSystem.TaskType.NAVIGATE_MAP:
+			t.priority = 3
+			t.label = "travel:kingsroad"
+			t.data["target_map"] = "kingsroad"
+			t.data["map_id"] = "kingsroad"
+			t.data["use_external_completion"] = true
 		AutomationSystem.TaskType.FOLLOW_CHARACTER:
 			var target_id: StringName = _resolve_follow_target_for_task()
 			if target_id == &"":
@@ -4651,17 +4965,26 @@ func _on_automation_apply_preset_pressed() -> void:
 	_automation.clear_queue(_current_runner_id)
 	match preset_id:
 		1:
+			var tr := AutomationSystem.AutomationTask.new()
+			tr.type = AutomationSystem.TaskType.NAVIGATE_MAP
+			tr.priority = 4
+			tr.interruptible = true
+			tr.label = "preset:travel:kingsroad"
+			tr.data["target_map"] = "kingsroad"
+			tr.data["map_id"] = "kingsroad"
+			tr.data["use_external_completion"] = true
+			_automation.enqueue_for(_current_runner_id, tr)
 			var h := AutomationSystem.AutomationTask.new()
 			h.type = AutomationSystem.TaskType.HUNT
-			h.priority = 5
+			h.priority = 3
 			h.continuous = true
 			h.interruptible = true
-			h.label = "preset:sim_hunt"
-			h.data["sim_only"] = true
-			h.data["sim_ticks"] = 2
+			h.label = "preset:real_hunt"
+			h.data["hunt_kills_target"] = 1
 			_automation.enqueue_for(_current_runner_id, h)
 			_append_command_feed(
-				"[ui] Preset: simulated hunt grind queued.", _automation_ui_log_character_id()
+				"[ui] Preset: travel to Kingsroad + real hunt queued.",
+				_automation_ui_log_character_id()
 			)
 		2:
 			var ptid: StringName = _resolve_follow_target_for_task()
@@ -5014,6 +5337,20 @@ func _pick_world_at_world_pos(world_p: Vector2) -> void:
 			best_node = m2d
 			best_kind = "merchant"
 			best_id = m2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+	for np in get_tree().get_nodes_in_group(&"world_npcs"):
+		if not (np is Node2D):
+			continue
+		var n2d: Node2D = np as Node2D
+		if not _world_viewport.is_ancestor_of(n2d):
+			continue
+		if n2d.is_in_group(&"world_merchants"):
+			continue
+		var d2n: float = world_p.distance_squared_to(n2d.global_position)
+		if d2n < best_d2:
+			best_d2 = d2n
+			best_node = n2d
+			best_kind = "npc"
+			best_id = n2d.get_meta("npc_id", &"") as StringName
 	if best_node == null or best_d2 > pick_r2:
 		_selection_world_kind = "none"
 		_selection_world_id = &""

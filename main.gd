@@ -174,5 +174,10 @@ func _wire_systems_to_ui() -> void:
 	var trade_bind: TradeSystem = _systems.get_node("TradeSystem") as TradeSystem
 	if trade_bind != null and _shell.has_method("bind_trade_system"):
 		_shell.bind_trade_system(trade_bind)
+	var map_bind: MapTransitionSystem = (
+		_systems.get_node_or_null("MapTransitionSystem") as MapTransitionSystem
+	)
+	if map_bind != null and _shell.has_method("bind_map_transition_system"):
+		_shell.bind_map_transition_system(map_bind)
 	if _shell.has_method("bind_loot_systems"):
 		_shell.bind_loot_systems(loot, corpse)

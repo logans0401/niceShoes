@@ -544,6 +544,7 @@ func _advance_task(st: _QueueState, task: AutomationTask, _delta: float) -> bool
 		TaskType.NAVIGATE_MAP, TaskType.USE_PORTAL:
 			## Data contract: target_map/map_id, use_external_completion, external_done,
 			## optional arrived_map (equals target → done). See enum comments.
+			## Without use_external_completion, fall through to sim_ticks (headless / legacy).
 			var map_name: String = str(task.data.get("map_id", task.data.get("target_map", "")))
 			var portal: String = str(task.data.get("portal_id", ""))
 			if task.data.get("announce_nav", true):
@@ -551,11 +552,10 @@ func _advance_task(st: _QueueState, task: AutomationTask, _delta: float) -> bool
 				_log(st, "Navigate map=%s portal=%s" % [map_name, portal])
 			var travel_sim_only: bool = bool(task.data.get("sim_only", false))
 			var travel_external: bool = bool(task.data.get("use_external_completion", false))
-			## World-driven: pulse each tick; never fall through to default sim_ticks.
-			if not travel_sim_only or travel_external:
+			if travel_external:
 				if not travel_sim_only:
 					travel_world_pulse.emit(st.runner_id, task)
-				if travel_external and bool(task.data.get("external_done", false)):
+				if bool(task.data.get("external_done", false)):
 					return true
 				var target_map: String = str(
 					task.data.get("target_map", task.data.get("map_id", ""))
