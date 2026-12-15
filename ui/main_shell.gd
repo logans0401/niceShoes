@@ -29,8 +29,6 @@ const _SEL_CTX_TALK := 9
 const _DEFAULT_MERCHANT_ID := &"default_merchant"
 const _NPC_TALK_RANGE_PX := 96.0
 const _WORLD_PICK_RADIUS_PX := 56.0
-const _PORTAL_PARTY_SPACING_PX := 40.0
-
 @onready var _world_viewport: SubViewport = %WorldViewport
 @onready var _world_viewport_container: SubViewportContainer = %WorldViewportContainer
 @onready var _hud_health: ProgressBar = %HudHealth
@@ -154,7 +152,11 @@ var _portal_travel_lock: bool = false
 var _portal_arrive_immunity_sec: float = 0.0
 const _PORTAL_ARRIVE_IMMUNITY_SEC := 0.55
 const _PORTAL_ARRIVAL_CLEARANCE_PX := 96.0
-## character_id -> CharacterBody2D (world presence)
+## character_id -> map_id (independent presence; only travelers change maps).
+var _character_map_by_id: Dictionary = {}
+## character_id -> Vector2 last pose on that character's map.
+var _character_pos_by_id: Dictionary = {}
+## character_id -> CharacterBody2D (world presence on the viewed map only)
 var _world_actor_by_id: Dictionary = {}
 var _corpse_node_by_id: Dictionary = {}
 var _merchant_node_by_id: Dictionary = {}
@@ -286,32 +288,33 @@ func _physics_process(delta: float) -> void:
 
 
 func _tick_portal_proximity_travel(delta: float) -> void:
-	## Backup if Area2D misses the controlled body in the SubViewport.
+	## Backup if Area2D misses a party body in the SubViewport.
 	if _portal_arrive_immunity_sec > 0.0:
 		_portal_arrive_immunity_sec = maxf(0.0, _portal_arrive_immunity_sec - delta)
 		return
 	if _portal_travel_lock or _world_viewport == null:
 		return
-	var focus_body: Node2D = _world_actor_by_id.get(_focus_character_id) as Node2D
-	if focus_body == null:
-		return
 	var reach2: float = 40.0 * 40.0
-	for portal in get_tree().get_nodes_in_group(&"world_portals"):
-		if not (portal is Node2D):
+	for cid in _world_actor_by_id.keys():
+		var body: Node2D = _world_actor_by_id[cid] as Node2D
+		if body == null:
 			continue
-		var p2d: Node2D = portal as Node2D
-		if not _world_viewport.is_ancestor_of(p2d):
-			continue
-		if focus_body.global_position.distance_squared_to(p2d.global_position) > reach2:
-			continue
-		var to_map: StringName = p2d.get_meta("to_map", &"") as StringName
-		var arrival: StringName = p2d.get_meta("arrival_portal", &"") as StringName
-		var portal_id: StringName = p2d.get_meta("portal_id", &"") as StringName
-		if to_map == &"" or to_map == _current_map_id:
-			continue
-		_portal_travel_lock = true
-		call_deferred(&"_travel_party_to_map", to_map, arrival, portal_id)
-		return
+		for portal in get_tree().get_nodes_in_group(&"world_portals"):
+			if not (portal is Node2D):
+				continue
+			var p2d: Node2D = portal as Node2D
+			if not _world_viewport.is_ancestor_of(p2d):
+				continue
+			if body.global_position.distance_squared_to(p2d.global_position) > reach2:
+				continue
+			var to_map: StringName = p2d.get_meta("to_map", &"") as StringName
+			var arrival: StringName = p2d.get_meta("arrival_portal", &"") as StringName
+			var portal_id: StringName = p2d.get_meta("portal_id", &"") as StringName
+			if to_map == &"" or to_map == _character_map_of(cid):
+				continue
+			_portal_travel_lock = true
+			call_deferred(&"_travel_character_to_map", cid, to_map, arrival, portal_id)
+			return
 
 
 func _option_button_clear_all(ob: OptionButton) -> void:
@@ -386,11 +389,13 @@ func _ensure_focus_in_active_roster() -> void:
 	if found:
 		_refresh_feed_labels()
 		return
+	_stash_visible_character_poses()
 	_focus_character_id = ids[0]
 	if _inventory_panel != null and _inventory_panel.has_method("switch_character"):
 		_inventory_panel.switch_character(_focus_character_id)
 	_sync_runner_dropdown_to_id(_focus_character_id)
 	_rebuild_progression_panels()
+	_ensure_view_map_for_focus()
 	_refresh_feed_labels()
 
 
@@ -895,11 +900,16 @@ func _on_log_in_pressed() -> void:
 	if data == null or bool(data.is_logged_in):
 		return
 	_group_system.try_set_character_logged_in(_focus_character_id, true)
+	## Always enter at Millhaven spawn — never at the currently viewed map.
+	_character_map_by_id[_focus_character_id] = WorldCatalog.START_MAP_ID
+	_character_pos_by_id[_focus_character_id] = WorldCatalog.default_spawn_position(
+		WorldCatalog.START_MAP_ID
+	)
 	_refresh_party_cards()
-	_sync_world_actors()
+	_ensure_view_map_for_focus()
 	_refresh_login_button_states()
 	_refresh_panel_b_auxiliary()
-	_append_command_feed("[ui] %s entered the world." % data.user_name)
+	_append_command_feed("[ui] %s entered the world (Millhaven)." % data.user_name)
 
 
 func _on_log_out_pressed() -> void:
@@ -908,7 +918,10 @@ func _on_log_out_pressed() -> void:
 	var data: Resource = _registry.get_character(_focus_character_id)
 	if data == null or not bool(data.is_logged_in):
 		return
+	_stash_visible_character_poses()
 	_group_system.try_set_character_logged_in(_focus_character_id, false)
+	_character_map_by_id.erase(_focus_character_id)
+	_character_pos_by_id.erase(_focus_character_id)
 	_refresh_party_cards()
 	_sync_world_actors()
 	_refresh_login_button_states()
@@ -1577,7 +1590,10 @@ func _sync_automation_external_predicates() -> void:
 					var dest_m := StringName(
 						str(at.data.get("target_map", at.data.get("map_id", "")))
 					)
-					at.data["external_done"] = dest_m != &"" and dest_m == _current_map_id
+					var traveler: StringName = cid if cid != &"" else _focus_character_id
+					at.data["external_done"] = (
+						dest_m != &"" and dest_m == _character_map_of(traveler)
+					)
 				_:
 					pass
 
@@ -1894,20 +1910,27 @@ func _on_travel_world_pulse(runner_id: StringName, task: Variant) -> void:
 	var target := StringName(str(at.data.get("target_map", at.data.get("map_id", ""))))
 	if target == &"":
 		return
-	if _current_map_id == target:
+	var cid: StringName = _resolve_runner_to_character_id(runner_id)
+	if cid == &"":
+		return
+	var cmap: StringName = _character_map_by_id.get(cid, WorldCatalog.START_MAP_ID) as StringName
+	if cmap == target:
 		at.data["external_done"] = true
 		return
 	at.data["external_done"] = false
-	var cid: StringName = _resolve_runner_to_character_id(runner_id)
-	if cid == &"" or not _world_actor_by_id.has(cid):
-		return
-	if _focus_character_id != &"" and _world_actor_by_id.has(_focus_character_id):
-		cid = _focus_character_id
-	var hop: Dictionary = WorldCatalog.next_portal_toward(_current_map_id, target)
+	var hop: Dictionary = WorldCatalog.next_portal_toward(cmap, target)
 	if hop.is_empty():
 		return
+	## Off-map travelers hop the portal graph without needing a visible body.
+	if not _world_actor_by_id.has(cid) or cmap != _current_map_id:
+		var to_map: StringName = hop.get("to_map", &"") as StringName
+		var arrival: StringName = hop.get("arrival_portal", &"") as StringName
+		var from_portal: StringName = hop.get("portal_id", &"") as StringName
+		if to_map != &"":
+			_travel_character_to_map(cid, to_map, arrival, from_portal)
+		return
 	var portal_id: StringName = hop.get("portal_id", &"") as StringName
-	var goal: Vector2 = WorldCatalog.portal_position(_current_map_id, portal_id)
+	var goal: Vector2 = WorldCatalog.portal_position(cmap, portal_id)
 	if _world_map_node != null and _world_map_node.has_method("get_portal_position"):
 		goal = _world_map_node.call("get_portal_position", portal_id) as Vector2
 	var node: Node = _world_actor_by_id[cid]
@@ -3043,11 +3066,39 @@ func _refresh_zone_label() -> void:
 	_hud_zone.text = "Zone: %s" % WorldCatalog.map_display_name(_current_map_id)
 
 
+func _stash_visible_character_poses() -> void:
+	for cid in _world_actor_by_id.keys():
+		var body: Node2D = _world_actor_by_id[cid] as Node2D
+		if body == null:
+			continue
+		_character_pos_by_id[cid] = body.global_position
+		_character_map_by_id[cid] = _current_map_id
+
+
+func _character_map_of(cid: StringName) -> StringName:
+	if cid == &"":
+		return WorldCatalog.START_MAP_ID
+	return _character_map_by_id.get(cid, WorldCatalog.START_MAP_ID) as StringName
+
+
+func _ensure_view_map_for_focus() -> void:
+	if _focus_character_id == &"":
+		_sync_world_actors()
+		return
+	var want: StringName = _character_map_of(_focus_character_id)
+	if want != _current_map_id:
+		_load_world_map(want)
+	else:
+		_sync_world_actors()
+		_apply_world_control_focus()
+		_snap_focus_follow_camera()
+
+
 func _load_world_map(
 	map_id: StringName,
-	arrival_portal: StringName = &"",
-	party_anchor: Vector2 = Vector2.ZERO,
-	initial: bool = false,
+	_arrival_portal: StringName = &"",
+	_party_anchor: Vector2 = Vector2.ZERO,
+	_initial: bool = false,
 ) -> void:
 	var path: String = _world_map_scene_path()
 	var packed: PackedScene = load(path) as PackedScene
@@ -3056,16 +3107,7 @@ func _load_world_map(
 		if packed == null:
 			push_error("MainShell: missing world map at %s" % path)
 			return
-	var party_offsets: Dictionary = {}
-	var focus_pos := party_anchor
-	if not initial and _focus_character_id != &"" and _world_actor_by_id.has(_focus_character_id):
-		var focus_n: Node2D = _world_actor_by_id[_focus_character_id] as Node2D
-		if focus_n != null:
-			focus_pos = focus_n.global_position
-	for cid in _world_actor_by_id.keys():
-		var body: Node2D = _world_actor_by_id[cid] as Node2D
-		if body != null:
-			party_offsets[cid] = body.global_position - focus_pos
+	_stash_visible_character_poses()
 	_world_actor_by_id.clear()
 	_corpse_node_by_id.clear()
 	_merchant_node_by_id.clear()
@@ -3092,32 +3134,8 @@ func _load_world_map(
 	_register_map_merchants()
 	if _merchant_node_by_id.is_empty():
 		_spawn_default_merchant_marker()
-	## Spawn first without enabling cameras — otherwise Camera2D smoothing tracks (0,0)
-	## then lags behind the post-arrival teleport (wonky gate view).
+	## Only characters already on this map appear; poses come from per-character stash.
 	_sync_world_actors(false)
-	var spawn_at := Vector2.ZERO
-	var portal_pos := Vector2.ZERO
-	if arrival_portal != &"":
-		if instance.has_method("get_portal_position"):
-			portal_pos = instance.call("get_portal_position", arrival_portal) as Vector2
-		else:
-			portal_pos = WorldCatalog.portal_position(map_id, arrival_portal)
-		spawn_at = portal_pos + _portal_arrival_clearance(portal_pos)
-	elif not initial and party_anchor != Vector2.ZERO:
-		spawn_at = party_anchor
-	var i := 0
-	for cid2 in _world_actor_by_id.keys():
-		var wa: Node2D = _world_actor_by_id[cid2] as Node2D
-		if wa == null:
-			continue
-		var off: Vector2 = party_offsets.get(
-			cid2, Vector2(float(i) * _PORTAL_PARTY_SPACING_PX, 0.0)
-		)
-		if off.length() > 160.0:
-			off = Vector2(float(i) * _PORTAL_PARTY_SPACING_PX, 0.0)
-		wa.global_position = spawn_at + off
-		i += 1
-	## Enable control camera only after party is at the arrival spot, then snap smoothing.
 	_apply_world_control_focus()
 	_snap_focus_follow_camera()
 	_refresh_zone_label()
@@ -3148,38 +3166,50 @@ func _on_portal_body_entered(
 		return
 	if body == null or not body.is_in_group(&"world_party_actors"):
 		return
-	var controlled := false
-	if body.get("is_controlled") == true:
-		controlled = true
 	var cid: StringName = _party_character_id_from_world_body(body as Node2D)
-	if not controlled and cid != _focus_character_id:
+	if cid == &"":
 		return
-	## Defer map tear-down — freeing the world during Area2D body_entered aborts travel.
+	## Only the body that entered the gate travels — others stay on this map.
 	_portal_travel_lock = true
-	call_deferred(&"_travel_party_to_map", to_map, arrival_portal, portal_id)
+	call_deferred(&"_travel_character_to_map", cid, to_map, arrival_portal, portal_id)
 
 
-func _travel_party_to_map(
-	to_map: StringName, arrival_portal: StringName, from_portal: StringName = &""
+func _travel_character_to_map(
+	cid: StringName,
+	to_map: StringName,
+	arrival_portal: StringName = &"",
+	from_portal: StringName = &"",
 ) -> void:
-	if to_map == &"":
+	if cid == &"" or to_map == &"":
 		_portal_travel_lock = false
 		return
-	if to_map == _current_map_id:
+	var from_map: StringName = _character_map_of(cid)
+	if to_map == from_map:
 		_portal_travel_lock = false
 		return
-	_portal_travel_lock = true
-	var from_map: StringName = _current_map_id
-	if _map_transition != null:
-		_map_transition.request_transition(from_map, to_map, from_portal)
-	_load_world_map(to_map, arrival_portal, Vector2.ZERO, false)
+	_stash_visible_character_poses()
+	var portal_pos: Vector2 = WorldCatalog.portal_position(to_map, arrival_portal)
+	var arrival_pos: Vector2 = portal_pos + _portal_arrival_clearance(portal_pos)
+	_character_map_by_id[cid] = to_map
+	_character_pos_by_id[cid] = arrival_pos
 	if _quest != null and _quest.has_method("notify_travel"):
 		_quest.notify_travel(from_map, to_map)
-	if _focus_character_id != &"":
-		_append_command_feed(
-			"[travel] Arrived in %s." % WorldCatalog.map_display_name(to_map),
-			_focus_character_id,
-		)
+	_append_command_feed(
+		"[travel] Arrived in %s." % WorldCatalog.map_display_name(to_map),
+		cid,
+	)
+	if cid == _focus_character_id:
+		if _map_transition != null:
+			_map_transition.request_transition(from_map, to_map, from_portal)
+		_load_world_map(to_map)
+		return
+	## Non-focus traveler leaves the viewed map; remaining actors keep working.
+	if _world_actor_by_id.has(cid):
+		var dead: Node = _world_actor_by_id[cid] as Node
+		_world_actor_by_id.erase(cid)
+		if dead != null and is_instance_valid(dead):
+			dead.queue_free()
+	_portal_travel_lock = false
 
 
 func _talk_to_npc_node(npc: Node2D) -> bool:
@@ -3353,15 +3383,22 @@ func _portrait_color_for(id: StringName) -> Color:
 func _sync_world_actors(apply_focus: bool = true) -> void:
 	if _actors_root == null or _registry == null:
 		return
-	## All logged-in characters stay in the world regardless of which group is active (party switch is UI context only).
-	var logged_in_list: Array = []
+	## Logged-in characters present only on the currently viewed map.
+	var on_this_map: Array = []
 	if _registry.has_method("list_character_ids"):
 		for cid in _registry.list_character_ids():
 			var data: Resource = _registry.get_character(cid)
-			if data != null and bool(data.is_logged_in):
-				logged_in_list.append(cid)
+			if data == null or not bool(data.is_logged_in):
+				continue
+			if not _character_map_by_id.has(cid):
+				_character_map_by_id[cid] = WorldCatalog.START_MAP_ID
+				_character_pos_by_id[cid] = WorldCatalog.default_spawn_position(
+					WorldCatalog.START_MAP_ID
+				)
+			if _character_map_of(cid) == _current_map_id:
+				on_this_map.append(cid)
 	var should_exist: Dictionary = {}
-	for cid in logged_in_list:
+	for cid in on_this_map:
 		should_exist[cid] = true
 	var to_remove: Array = []
 	for cid in _world_actor_by_id.keys():
@@ -3369,22 +3406,25 @@ func _sync_world_actors(apply_focus: bool = true) -> void:
 			to_remove.append(cid)
 	for cid in to_remove:
 		var dead: Node = _world_actor_by_id[cid] as Node
+		if dead is Node2D:
+			_character_pos_by_id[cid] = (dead as Node2D).global_position
 		_world_actor_by_id.erase(cid)
 		if dead != null and is_instance_valid(dead):
 			dead.queue_free()
-	for i in range(logged_in_list.size()):
-		var cid2: StringName = logged_in_list[i]
-		if not _world_actor_by_id.has(cid2):
-			var spawn_x: float = 0.0
-			for other_id in _world_actor_by_id.keys():
-				var ex: Node2D = _world_actor_by_id[other_id] as Node2D
-				if ex != null:
-					spawn_x = maxf(spawn_x, ex.position.x + 56.0)
-			var wa: Node = WorldActorScene.instantiate()
-			wa.set_actor_id(cid2)
-			wa.position = Vector2(spawn_x, 0.0)
-			_actors_root.add_child(wa)
-			_world_actor_by_id[cid2] = wa
+	for i in range(on_this_map.size()):
+		var cid2: StringName = on_this_map[i]
+		if _world_actor_by_id.has(cid2):
+			continue
+		var wa: Node = WorldActorScene.instantiate()
+		wa.set_actor_id(cid2)
+		var spawn_pos: Vector2 = (
+			_character_pos_by_id.get(cid2, WorldCatalog.default_spawn_position(_current_map_id))
+			as Vector2
+		)
+		wa.position = spawn_pos
+		_actors_root.add_child(wa)
+		_world_actor_by_id[cid2] = wa
+		wa.global_position = spawn_pos
 	if apply_focus:
 		_apply_world_control_focus()
 	_sync_world_actor_colors_from_cards()
@@ -3624,15 +3664,15 @@ func _apply_follow_movement(_delta: float) -> void:
 					var dest := StringName(
 						str(at.data.get("target_map", at.data.get("map_id", "")))
 					)
-					if dest != &"" and dest != _current_map_id:
-						var hop2: Dictionary = WorldCatalog.next_portal_toward(
-							_current_map_id, dest
-						)
+					var cmap2: StringName = _character_map_of(cid)
+					if dest != &"" and dest != cmap2:
+						var hop2: Dictionary = WorldCatalog.next_portal_toward(cmap2, dest)
 						if not hop2.is_empty():
 							var pid2: StringName = hop2.get("portal_id", &"") as StringName
-							var goal2: Vector2 = WorldCatalog.portal_position(_current_map_id, pid2)
+							var goal2: Vector2 = WorldCatalog.portal_position(cmap2, pid2)
 							if (
-								_world_map_node != null
+								cmap2 == _current_map_id
+								and _world_map_node != null
 								and _world_map_node.has_method("get_portal_position")
 							):
 								goal2 = _world_map_node.call("get_portal_position", pid2) as Vector2
@@ -4960,6 +5000,7 @@ func _on_party_card_pressed(slot_index: int) -> void:
 	if not card.has_method("is_filled") or not card.is_filled():
 		_sync_selection_visual_only()
 		return
+	_stash_visible_character_poses()
 	_focus_character_id = card.get_character_id()
 	if _inventory_panel != null and _inventory_panel.has_method("switch_character"):
 		_inventory_panel.switch_character(_focus_character_id)
@@ -4968,7 +5009,7 @@ func _on_party_card_pressed(slot_index: int) -> void:
 	_rebuild_progression_panels()
 	_refresh_hud_vitals()
 	_refresh_login_button_states()
-	_apply_world_control_focus()
+	_ensure_view_map_for_focus()
 	_refresh_panel_b_auxiliary()
 	_append_command_feed("[ui] Panel B → %s" % String(_focus_character_id))
 	_refresh_feed_labels()

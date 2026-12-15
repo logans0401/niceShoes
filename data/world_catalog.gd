@@ -292,6 +292,11 @@ static func portal_position(map_id: StringName, portal_id: StringName) -> Vector
 	return Vector2.ZERO
 
 
+## Default login / first-spawn point for a map (map center for Millhaven region).
+static func default_spawn_position(_map_id: StringName = START_MAP_ID) -> Vector2:
+	return Vector2.ZERO
+
+
 static func list_outgoing_portals(map_id: StringName) -> Array:
 	var def: Dictionary = get_map_def(map_id)
 	return def.get("portals", []) as Array
