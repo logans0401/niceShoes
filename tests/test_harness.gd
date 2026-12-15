@@ -211,12 +211,13 @@ func _test_stats() -> bool:
 
 
 func _test_combat_melee_resolve() -> bool:
+	## Fixed weapon damage (min==max) so skill mitigation is deterministic — no randi_range flake.
 	var combat: Node = CombatSystemScr.new()
 	var attacker: Dictionary = {"skill_modifiers": {"melee_combat": 37.0}}
 	var soft_def: Dictionary = {"skill_modifiers": {"melee_defense": 10.0}}
 	var tough_def: Dictionary = {"skill_modifiers": {"melee_defense": 35.0}}
 	var hit: Dictionary = combat.resolve_melee_hit(
-		attacker, soft_def, DamageTypesScr.Id.SLASHING, 1, 3, 1.0
+		attacker, soft_def, DamageTypesScr.Id.SLASHING, 2, 2, 1.0
 	)
 	if not bool(hit.get("hit", false)):
 		_free_node(combat)
@@ -226,7 +227,7 @@ func _test_combat_melee_resolve() -> bool:
 		_free_node(combat)
 		return false
 	var reduced: Dictionary = combat.resolve_melee_hit(
-		attacker, tough_def, DamageTypesScr.Id.SLASHING, 1, 3, 1.0
+		attacker, tough_def, DamageTypesScr.Id.SLASHING, 2, 2, 1.0
 	)
 	if not bool(reduced.get("hit", false)):
 		_free_node(combat)
@@ -238,8 +239,8 @@ func _test_combat_melee_resolve() -> bool:
 		attacker,
 		{"skill_modifiers": {"melee_defense": 80.0}},
 		DamageTypesScr.Id.SLASHING,
-		1,
-		3,
+		2,
+		2,
 		1.0
 	)
 	if not bool(floor_dmg.get("hit", false)) or float(floor_dmg.get("damage", 0.0)) > 1.5:
