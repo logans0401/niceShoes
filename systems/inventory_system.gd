@@ -102,7 +102,6 @@ func try_take_single(character_id: StringName, bag_index: int) -> Dictionary:
 	if cell == null:
 		return {}
 	var c: Dictionary = cell as Dictionary
-	var id: StringName = _cell_item_id(c)
 	var q: int = int(c.get("quantity", 0))
 	var taken: Dictionary = c.duplicate(true)
 	taken["quantity"] = 1

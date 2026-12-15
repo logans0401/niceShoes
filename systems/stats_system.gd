@@ -96,7 +96,6 @@ func _compute(data: Resource, equipment: Node, character_id: StringName) -> Dict
 	var heart_e: float = maxf(0.0, heart - pivot_f)
 	var ability_e: float = maxf(0.0, ability - pivot_f)
 	var reflex_e: float = maxf(0.0, reflex - pivot_f)
-	var mind_e: float = maxf(0.0, mind - pivot_f)
 	var wisdom_e: float = maxf(0.0, wisdom - pivot_f)
 
 	## Skill modifiers: fixed attribute formulas plus XP ranks (see CharacterBalanceConfig).
