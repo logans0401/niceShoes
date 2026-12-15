@@ -3,6 +3,7 @@ class_name GameConstants
 
 ## One tile = 32×32 px for terrain, walls, props, and collision. Keep world positions on pixel boundaries for future pixel art.
 const PLACEHOLDER_MAP := "res://maps/placeholder_map.tscn"
+const WORLD_MAP := "res://maps/world_map.tscn"
 ## Physics layer/mask bits (assign matching names in Project Settings → Layer Names → 2D Physics).
 ## World / static: layer 1. Party CharacterBody2D: layer 2 (no character–character contact). Enemies: layer 4.
 const PHY_LAYER_WORLD := 1
