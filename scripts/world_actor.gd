@@ -1,15 +1,12 @@
 extends "res://scripts/player_controller.gd"
 ## In-world body for a logged-in character; only one actor receives movement input at a time.
-## Placeholder sprite: authored 8-dir stand/walk atlases (see assets/sprites/world/world_hero_*.png).
+## Drawn by a child WorldFigure (procedural lantern ink).
 
 signal meditation_resource_tick(character_id: StringName, kind: StringName, amount: float)
 
-const MOVE_THRESH_SPEED := 34.0
-## While actual speed exceeds this, facing follows [`CharacterBody2D.velocity`](CharacterBody2D.velocity) instead of raw WASD.
-## Keeps diagonal stand poses when releasing A+S out of order (brief cardinal-only input skews sprites otherwise).
+## While actual speed exceeds this, facing follows velocity instead of raw WASD.
+## Keeps the last diagonal when A and S are released out of order.
 const FACE_FROM_VELOCITY_SPEED_SQ := 400.0
-const WALK_CYCLE_HZ := 7.0
-const BODY_VISUAL_HEIGHT_PX := 46.0
 
 var character_id: StringName = &""
 var is_controlled: bool = false
@@ -18,14 +15,9 @@ var _automation_velocity: Vector2 = Vector2.ZERO
 var _hunt_nav_active: bool = false
 var _med_hp_t: float = 0.0
 var _med_st_t: float = 0.0
-var _using_polygon_fallback: bool = false
-var _last_face_dir: int = 2
-var _walk_phase_t: float = 0.0
-## Only when strip textures fail to load (same footprint as old Glyph).
-var _glyph_fallback: Polygon2D = null
 
 @onready var _cam: Camera2D = $Camera2D
-@onready var _body_sprite: AnimatedSprite2D = $BodySprite
+@onready var _figure: WorldFigure = $Figure
 @onready var _nav_agent: NavigationAgent2D = $NavigationAgent2D
 
 
@@ -36,26 +28,25 @@ func _ready() -> void:
 	if _nav_agent != null:
 		_nav_agent.path_desired_distance = 8.0
 		_nav_agent.target_desired_distance = 22.0
-	call_deferred(&"_ensure_placeholder_sprite")
+	if _figure != null:
+		_figure.set_kind("hero")
 
 
-func _process(delta: float) -> void:
-	_update_sprite_from_velocity(delta)
+func _process(_delta: float) -> void:
+	if _figure == null:
+		return
+	_figure.set_facing(_facing_velocity())
 
 
 func set_actor_id(id: StringName) -> void:
 	character_id = id
-	call_deferred(&"_ensure_placeholder_sprite")
 
 
 func set_glyph_color(col: Color) -> void:
 	col.a = 1.0
-	if _using_polygon_fallback:
-		_ensure_fallback_square()
-		if _glyph_fallback != null and is_instance_valid(_glyph_fallback):
-			_glyph_fallback.color = col
-	else:
-		_body_sprite.modulate = Color.WHITE
+	if _figure == null:
+		return
+	_figure.set_tint(col)
 
 
 func set_meditating(on: bool) -> void:
@@ -205,57 +196,6 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 
-func _destroy_fallback_square() -> void:
-	if _glyph_fallback != null and is_instance_valid(_glyph_fallback):
-		_glyph_fallback.queue_free()
-	_glyph_fallback = null
-
-
-func _ensure_fallback_square() -> void:
-	if _glyph_fallback != null and is_instance_valid(_glyph_fallback):
-		_glyph_fallback.visible = true
-		return
-	_glyph_fallback = Polygon2D.new()
-	_glyph_fallback.polygon = PackedVector2Array([-14, -14, 14, -14, 14, 14, -14, 14])
-	_glyph_fallback.color = Color(0.92, 0.45, 0.32, 1)
-	add_child(_glyph_fallback)
-	move_child(_glyph_fallback, _body_sprite.get_index())
-
-
-func _ensure_placeholder_sprite() -> void:
-	if _body_sprite == null:
-		return
-	if character_id == &"":
-		return
-	var sf: SpriteFrames = WorldHeroSheetBuilder.get_sprite_frames()
-	if sf == null:
-		_use_polygon_fallback_texture_missing()
-		return
-	_destroy_fallback_square()
-	_using_polygon_fallback = false
-	_body_sprite.visible = true
-	_body_sprite.material = null
-	_body_sprite.modulate = Color.WHITE
-	_body_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_body_sprite.sprite_frames = sf
-	var fh: float = float(WorldHeroSheetBuilder.get_native_frame_size().y)
-	if fh >= 8.0:
-		var px: float = BODY_VISUAL_HEIGHT_PX / fh
-		_body_sprite.scale = Vector2(px, px)
-	_body_sprite.play(&"stand")
-	_body_sprite.pause()
-	_body_sprite.frame = clampi(_last_face_dir, 0, WorldHeroSheetBuilder.DIR_COUNT - 1)
-
-
-func _use_polygon_fallback_texture_missing() -> void:
-	_using_polygon_fallback = true
-	if _body_sprite != null:
-		_body_sprite.material = null
-		_body_sprite.visible = false
-		_body_sprite.sprite_frames = null
-	_ensure_fallback_square()
-
-
 func _facing_velocity() -> Vector2:
 	var v := velocity
 	if is_controlled:
@@ -273,29 +213,3 @@ func _facing_velocity() -> Vector2:
 	elif _automation_velocity.length_squared() > 4.0:
 		v = _automation_velocity
 	return v
-
-
-func _update_sprite_from_velocity(delta: float) -> void:
-	if _using_polygon_fallback or _body_sprite == null or _body_sprite.sprite_frames == null:
-		return
-	var v: Vector2 = _facing_velocity()
-	var speed_v: float = velocity.length()
-
-	if v.length_squared() > 6.25:
-		_last_face_dir = WorldHeroSheetBuilder.direction_index_for_velocity(v)
-
-	var dir: int = clampi(_last_face_dir, 0, WorldHeroSheetBuilder.DIR_COUNT - 1)
-	if speed_v >= MOVE_THRESH_SPEED:
-		_walk_phase_t += delta * WALK_CYCLE_HZ
-		var wf: int = int(floorf(_walk_phase_t)) % WorldHeroSheetBuilder.WALK_FRAME_COUNT
-		var frame_i: int = dir * WorldHeroSheetBuilder.WALK_FRAME_COUNT + wf
-		frame_i = clampi(
-			frame_i, 0, WorldHeroSheetBuilder.WALK_FRAME_COUNT * WorldHeroSheetBuilder.DIR_COUNT - 1
-		)
-		_body_sprite.animation = &"walk"
-		_body_sprite.frame = frame_i
-		_body_sprite.flip_h = false
-	else:
-		_body_sprite.animation = &"stand"
-		_body_sprite.frame = dir
-		_body_sprite.flip_h = false
