@@ -62,6 +62,10 @@ const _PORTAL_PARTY_SPACING_PX := 40.0
 @onready var _btn_interrupt: Button = %BtnInterrupt
 @onready var _btn_resume: Button = %BtnResume
 @onready var _command_feed: RichTextLabel = %CommandFeed
+@onready var _world_command_overlay: RichTextLabel = %WorldCommandOverlay
+@onready var _world_combat_overlay: RichTextLabel = %WorldCombatOverlay
+@onready var _world_command_panel: PanelContainer = %WorldCommandPanel
+@onready var _world_combat_panel: PanelContainer = %WorldCombatPanel
 @onready var _combat_feed: RichTextLabel = %CombatFeed
 @onready var _cards_hbox: HBoxContainer = %CharacterCardsHBox
 @onready var _quest_list: ItemList = %QuestPlaceholderList
@@ -86,6 +90,7 @@ const _PORTAL_PARTY_SPACING_PX := 40.0
 @onready var _bc_btn_attack: AttackCooldownButton = %BtnBCAttack
 @onready var _bc_btn_loot: Button = %BtnBCLoot
 @onready var _bc_btn_trade: Button = %BtnBCTrade
+@onready var _bc_btn_talk: Button = %BtnBCTalk
 @onready var _bc_btn_inspect: Button = %BtnBCInspect
 @onready var _btn_bd_spell_book: Button = %BtnBDSpellBook
 @onready var _lbl_bd_selected: Label = %LblBDSelectedSpell
@@ -200,6 +205,7 @@ var _spell_book_dialog: AcceptDialog = null
 
 func _ready() -> void:
 	_apply_shell_theme()
+	_style_world_feed_overlays()
 	_mount_world()
 	_setup_hud_placeholders()
 	_setup_tab_buttons()
@@ -223,6 +229,8 @@ func _ready() -> void:
 		_bc_btn_loot.pressed.connect(_on_bc_loot_pressed)
 	if _bc_btn_trade != null:
 		_bc_btn_trade.pressed.connect(_on_bc_trade_pressed)
+	if _bc_btn_talk != null:
+		_bc_btn_talk.pressed.connect(_on_bc_talk_pressed)
 	if _bc_btn_inspect != null:
 		_bc_btn_inspect.pressed.connect(_on_bc_inspect_pressed)
 	if _btn_bd_spell_book != null:
@@ -231,6 +239,23 @@ func _ready() -> void:
 		_btn_bc_meditate.pressed.connect(_on_bc_meditate_pressed)
 	set_process(true)
 	_refresh_selection_portrait()
+
+
+func _style_world_feed_overlays() -> void:
+	## Semi-opaque ink panels so Command/Combat stay readable over the map.
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.05, 0.04, 0.72)
+	sb.border_color = Color(0.22, 0.16, 0.10, 0.85)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(4)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	if _world_command_panel != null:
+		_world_command_panel.add_theme_stylebox_override("panel", sb)
+	if _world_combat_panel != null:
+		_world_combat_panel.add_theme_stylebox_override("panel", sb.duplicate() as StyleBoxFlat)
 
 
 func _process(_delta: float) -> void:
@@ -2796,13 +2821,27 @@ func _refresh_feed_labels() -> void:
 	if _command_feed == null or _combat_feed == null:
 		return
 	if _focus_character_id == &"":
-		_command_feed.text = ""
-		_combat_feed.text = ""
+		_set_command_feed_text("")
+		_set_combat_feed_text("")
 		return
 	var cmd_b: Dictionary = _feed_buffer_for(true, _focus_character_id)
 	var cbt_b: Dictionary = _feed_buffer_for(false, _focus_character_id)
-	_command_feed.text = _buffer_text(cmd_b)
-	_combat_feed.text = _buffer_text(cbt_b)
+	_set_command_feed_text(_buffer_text(cmd_b))
+	_set_combat_feed_text(_buffer_text(cbt_b))
+
+
+func _set_command_feed_text(text: String) -> void:
+	if _command_feed != null:
+		_command_feed.text = text
+	if _world_command_overlay != null:
+		_world_command_overlay.text = text
+
+
+func _set_combat_feed_text(text: String) -> void:
+	if _combat_feed != null:
+		_combat_feed.text = text
+	if _world_combat_overlay != null:
+		_world_combat_overlay.text = text
 
 
 func _feed_line_is_combat_channel(line: String) -> bool:
@@ -2862,9 +2901,9 @@ func _append_command_feed(line: String, character_id: StringName = &"") -> void:
 	_append_to_feed_buffer(bucket, line)
 	if cid == _focus_character_id:
 		if combat_ch:
-			_combat_feed.text = _buffer_text(bucket)
+			_set_combat_feed_text(_buffer_text(bucket))
 		else:
-			_command_feed.text = _buffer_text(bucket)
+			_set_command_feed_text(_buffer_text(bucket))
 
 
 func _append_command_feed_to_each(line: String, character_ids: PackedStringArray) -> void:
@@ -6115,6 +6154,14 @@ func _refresh_bc_action_row() -> void:
 		)
 		_bc_btn_trade.visible = show_trade
 		_bc_btn_trade.disabled = not show_trade
+	if _bc_btn_talk != null:
+		var show_talk: bool = (
+			_selection_portrait_source == "world"
+			and (_selection_world_kind == "npc" or _selection_world_kind == "merchant")
+			and _selection_world_node is Node2D
+		)
+		_bc_btn_talk.visible = show_talk
+		_bc_btn_talk.disabled = not show_talk
 	var busy_cast: bool = _spell_cast_busy and (_spell_cast_attacker_id == _focus_character_id)
 	_bc_btn_attack.disabled = (show_primary and not can_strike) or busy_cast
 	if show_primary:
@@ -6756,6 +6803,17 @@ func _build_inspect_text() -> String:
 			acc += "\n"
 		acc += lines[i]
 	return acc
+
+
+func _on_bc_talk_pressed() -> void:
+	if not (
+		_selection_portrait_source == "world"
+		and (_selection_world_kind == "npc" or _selection_world_kind == "merchant")
+		and _selection_world_node is Node2D
+	):
+		_append_command_feed("[ui] Select an NPC in the world (Panel B.b) to talk.")
+		return
+	_talk_to_npc_node(_selection_world_node as Node2D)
 
 
 func _on_bc_inspect_pressed() -> void:
