@@ -4,8 +4,22 @@ extends Node2D
 const _EnemyScene := preload("res://maps/combat_test_enemy.tscn")
 const _WorldFigureScr := preload("res://scripts/world_figure.gd")
 
-const PORTAL_HALF_SIZE := Vector2(28.0, 28.0)
+## Portal Area2D half-extents (full hitbox = 2×). Large enough for party CharacterBody2D.
+const PORTAL_HALF_SIZE := Vector2(52.0, 52.0)
 const NPC_LABEL_Y := -36.0
+
+## Lantern-ink scenery palette (matches WorldFigure language).
+const INK := Color(0.10, 0.07, 0.05, 1.0)
+const ROAD_FILL := Color(0.40, 0.32, 0.22, 0.92)
+const ROAD_EDGE := Color(0.22, 0.16, 0.10, 0.85)
+const WATER_FILL := Color(0.16, 0.36, 0.40, 0.88)
+const WATER_EDGE := Color(0.08, 0.18, 0.22, 0.95)
+const BRIDGE_FILL := Color(0.42, 0.30, 0.18, 0.95)
+const CANOPY := Color(0.20, 0.36, 0.24, 0.95)
+const TRUNK := Color(0.28, 0.18, 0.12, 1.0)
+const ROCK_FILL := Color(0.38, 0.36, 0.34, 0.95)
+const PORTAL_FILL := Color(0.98, 0.76, 0.28, 0.42)
+const PORTAL_CORE := Color(0.98, 0.86, 0.45, 0.72)
 
 signal portal_body_entered(
 	portal_id: StringName, to_map: StringName, arrival_portal: StringName, body: Node
@@ -21,6 +35,7 @@ func configure(map_id: StringName) -> void:
 	_clear_runtime_hosts()
 	_apply_floor()
 	_ensure_navigation_region()
+	_spawn_scenery()
 	_spawn_portals()
 	_spawn_npcs()
 	_spawn_enemies()
@@ -43,7 +58,7 @@ func get_portal_position(portal_id: StringName) -> Vector2:
 
 
 func _clear_runtime_hosts() -> void:
-	for host_name in [&"Portals", &"Npcs", &"Enemies", &"NavigationRegion2D"]:
+	for host_name in [&"Portals", &"Npcs", &"Enemies", &"Scenery", &"NavigationRegion2D"]:
 		var old: Node = get_node_or_null(NodePath(String(host_name)))
 		if old != null:
 			old.free()
@@ -95,6 +110,19 @@ func _ensure_navigation_region() -> void:
 	move_child(region, 0)
 
 
+func _spawn_scenery() -> void:
+	var scenery := SceneryCanvas.new()
+	scenery.name = "Scenery"
+	scenery.build_for_map(_map_id, _half_size())
+	add_child(scenery)
+	## Draw under Actors / portals / NPCs / enemies (decorative only — no collision).
+	var actors: Node = get_node_or_null("Actors")
+	if actors != null:
+		move_child(scenery, actors.get_index())
+	else:
+		move_child(scenery, mini(2, get_child_count() - 1))
+
+
 func _spawn_portals() -> void:
 	var host := Node2D.new()
 	host.name = "Portals"
@@ -112,6 +140,7 @@ func _spawn_portals() -> void:
 		area.monitoring = true
 		area.monitorable = false
 		area.collision_layer = 0
+		## Detect party CharacterBody2D (layer bit PHY_LAYER_CHARACTER) and enemies.
 		area.collision_mask = GameConstants.PHY_LAYER_CHARACTER | GameConstants.PHY_LAYER_ENEMY
 		area.add_to_group(&"world_portals")
 		area.set_meta("portal_id", portal_id)
@@ -122,25 +151,85 @@ func _spawn_portals() -> void:
 		rect.size = PORTAL_HALF_SIZE * 2.0
 		shape.shape = rect
 		area.add_child(shape)
-		var marker := Polygon2D.new()
-		marker.polygon = PackedVector2Array(
-			[
-				Vector2(-18, -10),
-				Vector2(18, -10),
-				Vector2(18, 10),
-				Vector2(-18, 10),
-			]
-		)
-		marker.color = Color(0.35, 0.55, 0.75, 0.55)
-		area.add_child(marker)
+		_add_portal_marker(area)
 		var label := Label.new()
 		label.text = str(p.get("label", String(portal_id)))
-		label.position = Vector2(-40.0, -34.0)
+		label.position = Vector2(-48.0, -44.0)
 		label.add_theme_font_size_override("font_size", 11)
 		area.add_child(label)
 		area.body_entered.connect(_on_portal_body_entered.bind(portal_id, to_map, arrival))
 		host.add_child(area)
 		_portal_nodes[portal_id] = area
+
+
+func _add_portal_marker(area: Area2D) -> void:
+	## Lantern-ink gate plaque: warm fill + ink rim (procedural, no sprites).
+	var glow := Polygon2D.new()
+	glow.polygon = PackedVector2Array(
+		[
+			Vector2(-26, -16),
+			Vector2(26, -16),
+			Vector2(26, 16),
+			Vector2(-26, 16),
+		]
+	)
+	glow.color = PORTAL_FILL
+	area.add_child(glow)
+	var core := Polygon2D.new()
+	core.polygon = PackedVector2Array(
+		[
+			Vector2(-14, -8),
+			Vector2(14, -8),
+			Vector2(14, 8),
+			Vector2(-14, 8),
+		]
+	)
+	core.color = PORTAL_CORE
+	area.add_child(core)
+	var ink := Polygon2D.new()
+	ink.polygon = PackedVector2Array(
+		[
+			Vector2(-28, -18),
+			Vector2(28, -18),
+			Vector2(28, -14),
+			Vector2(-28, -14),
+		]
+	)
+	ink.color = INK
+	area.add_child(ink)
+	var ink_b := Polygon2D.new()
+	ink_b.polygon = PackedVector2Array(
+		[
+			Vector2(-28, 14),
+			Vector2(28, 14),
+			Vector2(28, 18),
+			Vector2(-28, 18),
+		]
+	)
+	ink_b.color = INK
+	area.add_child(ink_b)
+	var post_l := Polygon2D.new()
+	post_l.polygon = PackedVector2Array(
+		[
+			Vector2(-28, -18),
+			Vector2(-24, -18),
+			Vector2(-24, 18),
+			Vector2(-28, 18),
+		]
+	)
+	post_l.color = INK
+	area.add_child(post_l)
+	var post_r := Polygon2D.new()
+	post_r.polygon = PackedVector2Array(
+		[
+			Vector2(24, -18),
+			Vector2(28, -18),
+			Vector2(28, 18),
+			Vector2(24, 18),
+		]
+	)
+	post_r.color = INK
+	area.add_child(post_r)
 
 
 func _on_portal_body_entered(
@@ -191,9 +280,205 @@ func _spawn_enemies() -> void:
 	var def: Dictionary = WorldCatalog.get_map_def(_map_id)
 	for raw in def.get("enemies", []) as Array:
 		var e: Dictionary = raw as Dictionary
+		var role: String = str(e.get("role", ""))
 		var enemy: Node = _EnemyScene.instantiate()
 		enemy.position = e.get("position", Vector2.ZERO) as Vector2
 		enemy.name = str(e.get("name", "enemy"))
+		enemy.set_meta("quest_tag", role)
 		if enemy.has_method("apply_role"):
-			enemy.call("apply_role", str(e.get("role", "")))
+			enemy.call("apply_role", role)
 		host.add_child(enemy)
+
+
+## Procedural lantern-ink scenery drawn under actors. Decorative only — no collision.
+class SceneryCanvas:
+	extends Node2D
+	var _roads: Array[PackedVector2Array] = []
+	var _waters: Array[PackedVector2Array] = []
+	var _bridges: Array[PackedVector2Array] = []
+	var _trees: Array[Dictionary] = []
+	var _rocks: Array[PackedVector2Array] = []
+
+	func build_for_map(map_id: StringName, h: Vector2) -> void:
+		_roads.clear()
+		_waters.clear()
+		_bridges.clear()
+		_trees.clear()
+		_rocks.clear()
+		match map_id:
+			&"millhaven":
+				_layout_millhaven(h)
+			&"kingsroad":
+				_layout_kingsroad(h)
+			&"ashford":
+				_layout_ashford(h)
+			&"sunken_causeway":
+				_layout_sunken(h)
+			&"iron_delve":
+				_layout_delve(h)
+			_:
+				_layout_sparse(h)
+		queue_redraw()
+
+	func _layout_millhaven(h: Vector2) -> void:
+		## Clear N–S road axis toward South Gate.
+		var road_w := 56.0
+		_roads.append(_rect_poly(-road_w * 0.5, -h.y * 0.55, road_w, h.y * 1.35))
+		## Small stream east of road with bridge on the south approach.
+		(
+			_waters
+			. append(
+				PackedVector2Array(
+					[
+						Vector2(h.x * 0.18, h.y * 0.12),
+						Vector2(h.x * 0.72, h.y * 0.28),
+						Vector2(h.x * 0.70, h.y * 0.42),
+						Vector2(h.x * 0.14, h.y * 0.26),
+					]
+				)
+			)
+		)
+		_bridges.append(_rect_poly(h.x * 0.22, h.y * 0.22, 72.0, 22.0))
+		_add_tree(Vector2(-h.x * 0.55, -h.y * 0.4), 22.0)
+		_add_tree(Vector2(-h.x * 0.42, h.y * 0.05), 18.0)
+		_add_tree(Vector2(h.x * 0.48, -h.y * 0.45), 20.0)
+		_add_tree(Vector2(h.x * 0.58, h.y * 0.55), 16.0)
+		_add_tree(Vector2(-h.x * 0.62, h.y * 0.5), 19.0)
+		_add_rock(Vector2(h.x * 0.35, -h.y * 0.25), 14.0)
+		_add_rock(Vector2(-h.x * 0.3, h.y * 0.35), 12.0)
+		_add_rock(Vector2(h.x * 0.15, -h.y * 0.55), 10.0)
+
+	func _layout_kingsroad(h: Vector2) -> void:
+		## Strong N–S road spine (full map).
+		var road_w := 64.0
+		_roads.append(_rect_poly(-road_w * 0.5, -h.y * 0.92, road_w, h.y * 1.84))
+		## Stream crossing mid-map with bridge on the road.
+		(
+			_waters
+			. append(
+				PackedVector2Array(
+					[
+						Vector2(-h.x * 0.95, -28.0),
+						Vector2(h.x * 0.95, 12.0),
+						Vector2(h.x * 0.95, 48.0),
+						Vector2(-h.x * 0.95, 8.0),
+					]
+				)
+			)
+		)
+		_bridges.append(_rect_poly(-48.0, -6.0, 96.0, 28.0))
+		_add_tree(Vector2(-h.x * 0.55, -h.y * 0.55), 24.0)
+		_add_tree(Vector2(h.x * 0.5, -h.y * 0.4), 20.0)
+		_add_tree(Vector2(-h.x * 0.62, h.y * 0.2), 22.0)
+		_add_tree(Vector2(h.x * 0.58, h.y * 0.45), 18.0)
+		_add_tree(Vector2(-h.x * 0.4, h.y * 0.6), 16.0)
+		_add_tree(Vector2(h.x * 0.35, -h.y * 0.7), 19.0)
+		_add_rock(Vector2(-h.x * 0.7, -h.y * 0.15), 16.0)
+		_add_rock(Vector2(h.x * 0.65, h.y * 0.15), 14.0)
+		_add_rock(Vector2(h.x * 0.25, h.y * 0.55), 12.0)
+		_add_rock(Vector2(-h.x * 0.25, -h.y * 0.65), 11.0)
+
+	func _layout_ashford(h: Vector2) -> void:
+		_roads.append(_rect_poly(-28.0, -h.y * 0.9, 56.0, h.y * 0.95))
+		_add_tree(Vector2(-h.x * 0.5, -h.y * 0.35), 18.0)
+		_add_tree(Vector2(h.x * 0.45, h.y * 0.2), 16.0)
+		_add_rock(Vector2(h.x * 0.2, -h.y * 0.4), 12.0)
+		_add_rock(Vector2(-h.x * 0.35, h.y * 0.4), 14.0)
+
+	func _layout_sunken(h: Vector2) -> void:
+		(
+			_waters
+			. append(
+				PackedVector2Array(
+					[
+						Vector2(-h.x * 0.7, -h.y * 0.2),
+						Vector2(h.x * 0.7, -h.y * 0.35),
+						Vector2(h.x * 0.65, h.y * 0.35),
+						Vector2(-h.x * 0.65, h.y * 0.25),
+					]
+				)
+			)
+		)
+		_bridges.append(_rect_poly(-40.0, -12.0, 80.0, 24.0))
+		_add_rock(Vector2(-h.x * 0.4, -h.y * 0.5), 14.0)
+		_add_rock(Vector2(h.x * 0.45, h.y * 0.4), 16.0)
+
+	func _layout_delve(h: Vector2) -> void:
+		_add_rock(Vector2(-h.x * 0.45, -h.y * 0.35), 18.0)
+		_add_rock(Vector2(h.x * 0.4, -h.y * 0.2), 20.0)
+		_add_rock(Vector2(-h.x * 0.2, h.y * 0.35), 16.0)
+		_add_rock(Vector2(h.x * 0.3, h.y * 0.4), 14.0)
+		_add_rock(Vector2(0.0, -h.y * 0.55), 12.0)
+
+	func _layout_sparse(h: Vector2) -> void:
+		_add_tree(Vector2(-h.x * 0.4, 0.0), 16.0)
+		_add_rock(Vector2(h.x * 0.35, h.y * 0.2), 12.0)
+
+	func _rect_poly(x: float, y: float, w: float, ht: float) -> PackedVector2Array:
+		return PackedVector2Array(
+			[Vector2(x, y), Vector2(x + w, y), Vector2(x + w, y + ht), Vector2(x, y + ht)]
+		)
+
+	func _add_tree(pos: Vector2, radius: float) -> void:
+		var canopy := PackedVector2Array(
+			[
+				pos + Vector2(0.0, -radius * 1.1),
+				pos + Vector2(radius * 0.85, -radius * 0.2),
+				pos + Vector2(radius * 0.45, radius * 0.55),
+				pos + Vector2(-radius * 0.45, radius * 0.55),
+				pos + Vector2(-radius * 0.85, -radius * 0.2),
+			]
+		)
+		var trunk := PackedVector2Array(
+			[
+				pos + Vector2(-4.0, radius * 0.35),
+				pos + Vector2(4.0, radius * 0.35),
+				pos + Vector2(5.0, radius * 0.95),
+				pos + Vector2(-5.0, radius * 0.95),
+			]
+		)
+		_trees.append({"canopy": canopy, "trunk": trunk})
+
+	func _add_rock(pos: Vector2, radius: float) -> void:
+		(
+			_rocks
+			. append(
+				PackedVector2Array(
+					[
+						pos + Vector2(-radius, -radius * 0.35),
+						pos + Vector2(radius * 0.35, -radius * 0.7),
+						pos + Vector2(radius, -radius * 0.1),
+						pos + Vector2(radius * 0.55, radius * 0.55),
+						pos + Vector2(-radius * 0.4, radius * 0.45),
+					]
+				)
+			)
+		)
+
+	func _draw() -> void:
+		for road in _roads:
+			draw_colored_polygon(road, ROAD_FILL)
+			_stroke_poly(road, ROAD_EDGE, 2.0)
+		for water in _waters:
+			draw_colored_polygon(water, WATER_FILL)
+			_stroke_poly(water, WATER_EDGE, 2.0)
+		for bridge in _bridges:
+			draw_colored_polygon(bridge, BRIDGE_FILL)
+			_stroke_poly(bridge, INK, 2.0)
+		for rock in _rocks:
+			draw_colored_polygon(rock, ROCK_FILL)
+			_stroke_poly(rock, INK, 1.5)
+		for tree in _trees:
+			var trunk: PackedVector2Array = tree["trunk"] as PackedVector2Array
+			var canopy: PackedVector2Array = tree["canopy"] as PackedVector2Array
+			draw_colored_polygon(trunk, TRUNK)
+			_stroke_poly(trunk, INK, 1.5)
+			draw_colored_polygon(canopy, CANOPY)
+			_stroke_poly(canopy, INK, 1.5)
+
+	func _stroke_poly(poly: PackedVector2Array, color: Color, width: float) -> void:
+		var n: int = poly.size()
+		if n < 2:
+			return
+		for i in range(n):
+			draw_line(poly[i], poly[(i + 1) % n], color, width, true)

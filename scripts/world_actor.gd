@@ -49,6 +49,39 @@ func set_glyph_color(col: Color) -> void:
 	_figure.set_tint(col)
 
 
+## Shell/equipment bridge: main-hand silhouette ("sword"/"staff"/"bow"/aliases) plus optional offhand ("shield").
+func refresh_equipment_visual(main_hand_kind: String, offhand_kind: String = "") -> void:
+	if _figure == null:
+		return
+	var main := main_hand_kind.strip_edges()
+	if main.is_empty():
+		_figure.clear_weapon()
+	else:
+		_figure.set_weapon_kind(main)
+	var off := offhand_kind.strip_edges()
+	if off.is_empty():
+		_figure.clear_offhand()
+	else:
+		_figure.set_offhand_kind(off)
+
+
+## Convenience when only main-hand changes; does not clear offhand.
+func set_weapon_visual(kind: String) -> void:
+	if _figure == null:
+		return
+	var next := kind.strip_edges()
+	if next.is_empty():
+		_figure.clear_weapon()
+	else:
+		_figure.set_weapon_kind(next)
+
+
+func clear_weapon_visual() -> void:
+	if _figure == null:
+		return
+	_figure.clear_equipment_visuals()
+
+
 func set_meditating(on: bool) -> void:
 	is_meditating = on
 	if on:

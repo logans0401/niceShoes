@@ -25,8 +25,10 @@ const _SEL_CTX_ATTACK_CAST := 5
 const _SEL_CTX_MEDITATE := 6
 const _SEL_CTX_LOOT := 7
 const _SEL_CTX_TRADE := 8
+const _SEL_CTX_TALK := 9
 const _DEFAULT_MERCHANT_ID := &"default_merchant"
-const _NPC_TALK_RANGE_PX := 72.0
+const _NPC_TALK_RANGE_PX := 96.0
+const _WORLD_PICK_RADIUS_PX := 56.0
 const _PORTAL_PARTY_SPACING_PX := 40.0
 
 @onready var _world_viewport: SubViewport = %WorldViewport
@@ -240,6 +242,7 @@ func _physics_process(delta: float) -> void:
 		_tick_automation_support_evaluation()
 		_automation.tick(delta)
 	_apply_follow_movement(delta)
+	_tick_portal_proximity_travel()
 	_sync_trade_positions_from_world()
 	_tick_player_spell_cast(delta)
 	_tick_ui_directed_attack(delta)
@@ -251,6 +254,32 @@ func _physics_process(delta: float) -> void:
 	_refresh_hud_vitals()
 	_refresh_selection_vitals_ui()
 	_tick_selection_inspect_refresh()
+
+
+func _tick_portal_proximity_travel() -> void:
+	## Backup if Area2D misses the controlled body in the SubViewport.
+	if _portal_travel_lock or _world_viewport == null:
+		return
+	var focus_body: Node2D = _world_actor_by_id.get(_focus_character_id) as Node2D
+	if focus_body == null:
+		return
+	var reach2: float = 40.0 * 40.0
+	for portal in get_tree().get_nodes_in_group(&"world_portals"):
+		if not (portal is Node2D):
+			continue
+		var p2d: Node2D = portal as Node2D
+		if not _world_viewport.is_ancestor_of(p2d):
+			continue
+		if focus_body.global_position.distance_squared_to(p2d.global_position) > reach2:
+			continue
+		var to_map: StringName = p2d.get_meta("to_map", &"") as StringName
+		var arrival: StringName = p2d.get_meta("arrival_portal", &"") as StringName
+		var portal_id: StringName = p2d.get_meta("portal_id", &"") as StringName
+		if to_map == &"" or to_map == _current_map_id:
+			continue
+		_portal_travel_lock = true
+		call_deferred(&"_travel_party_to_map", to_map, arrival, portal_id)
+		return
 
 
 func _option_button_clear_all(ob: OptionButton) -> void:
@@ -3055,13 +3084,19 @@ func _on_portal_body_entered(
 	var cid: StringName = _party_character_id_from_world_body(body as Node2D)
 	if not controlled and cid != _focus_character_id:
 		return
-	_travel_party_to_map(to_map, arrival_portal, portal_id)
+	## Defer map tear-down — freeing the world during Area2D body_entered aborts travel.
+	_portal_travel_lock = true
+	call_deferred(&"_travel_party_to_map", to_map, arrival_portal, portal_id)
 
 
 func _travel_party_to_map(
 	to_map: StringName, arrival_portal: StringName, from_portal: StringName = &""
 ) -> void:
-	if to_map == &"" or to_map == _current_map_id:
+	if to_map == &"":
+		_portal_travel_lock = false
+		return
+	if to_map == _current_map_id:
+		_portal_travel_lock = false
 		return
 	_portal_travel_lock = true
 	var from_map: StringName = _current_map_id
@@ -3320,6 +3355,33 @@ func _sync_world_actor_colors_from_cards() -> void:
 		var c: Color = card.get_display_portrait_color()
 		c.a = 1.0
 		node.set_glyph_color(c)
+	_sync_world_actor_weapon_visuals()
+
+
+func _sync_world_actor_weapon_visuals() -> void:
+	if _equipment == null or _catalog == null:
+		return
+	for cid in _world_actor_by_id.keys():
+		var node: Node = _world_actor_by_id[cid] as Node
+		if node == null or not node.has_method("refresh_equipment_visual"):
+			continue
+		var main_def: Resource = WeaponItemUtils.main_hand_definition(cid, _equipment, _catalog)
+		var kind := "sword"
+		if main_def != null:
+			var wk: String = WeaponItemUtils.weapon_kind(main_def)
+			if wk == "missile":
+				kind = "bow"
+			elif wk == "casting":
+				kind = "staff"
+			else:
+				kind = "sword"
+		else:
+			kind = ""
+		var off := ""
+		var off_id: StringName = _equipment.get_equipped_item(cid, StringName("off_hand"))
+		if off_id != &"":
+			off = "shield"
+		node.call("refresh_equipment_visual", kind, off)
 
 
 func _refresh_party_cards() -> void:
@@ -4475,12 +4537,16 @@ func _show_selection_context_menu_at(global_position: Vector2) -> void:
 				if atk_ix_a >= 0:
 					pm.set_item_disabled(atk_ix_a, not can_cast_a or cast_busy_a)
 				added += 1
+		if _selection_world_kind == "npc":
+			pm.add_item("Talk", _SEL_CTX_TALK)
+			added += 1
 		if _selection_world_kind == "corpse":
 			pm.add_item("Loot corpse", _SEL_CTX_LOOT)
 			added += 1
 		if _selection_world_kind == "merchant":
+			pm.add_item("Talk / trade", _SEL_CTX_TALK)
 			pm.add_item("Trade", _SEL_CTX_TRADE)
-			added += 1
+			added += 2
 	if added <= 0:
 		return
 	pm.position = Vector2i(global_position)
@@ -4504,6 +4570,9 @@ func _on_selection_actions_id_pressed(menu_id: int) -> void:
 			_open_corpse_loot_dialog(_selection_world_id)
 		_SEL_CTX_TRADE:
 			_on_bc_trade_pressed()
+		_SEL_CTX_TALK:
+			if _selection_world_node is Node2D:
+				_talk_to_npc_node(_selection_world_node as Node2D)
 
 
 func _open_corpse_loot_dialog(corpse_id: StringName) -> void:
@@ -4804,6 +4873,7 @@ func try_read_scroll_from_bag(bag_index: int) -> void:
 func _on_equipment_changed_for_b_panels(character_id: StringName) -> void:
 	if character_id == _focus_character_id:
 		_refresh_panel_b_auxiliary()
+	_sync_world_actor_weapon_visuals()
 
 
 func _on_party_card_pressed(slot_index: int) -> void:
@@ -5259,7 +5329,12 @@ func _on_world_viewport_container_gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			var world_pr: Vector2 = _container_local_to_world_2d(mb.position)
 			_pick_world_at_world_pos(world_pr)
-			_show_selection_context_menu_at(mb.global_position)
+			## Right-click talks to NPCs/merchants; enemies open attack context.
+			if _selection_world_kind == "npc" or _selection_world_kind == "merchant":
+				if _selection_world_node is Node2D:
+					_talk_to_npc_node(_selection_world_node as Node2D)
+			else:
+				_show_selection_context_menu_at(mb.global_position)
 			_world_viewport_container.accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -5285,73 +5360,86 @@ func _apply_focus_camera_zoom_wheel(zoom_in: bool) -> void:
 
 
 func _pick_world_at_world_pos(world_p: Vector2) -> void:
-	var pick_r2: float = float(GameConstants.TILE_SIZE_PX * GameConstants.TILE_SIZE_PX)
+	var pick_r2: float = _WORLD_PICK_RADIUS_PX * _WORLD_PICK_RADIUS_PX
 	var best_node: Node2D = null
 	var best_d2: float = INF
 	var best_kind: String = "none"
 	var best_id: StringName = &""
-	for cid in _world_actor_by_id.keys():
-		var n: Node = _world_actor_by_id[cid]
-		if n is Node2D:
-			if not _world_viewport.is_ancestor_of(n):
-				continue
-			var d2: float = world_p.distance_squared_to((n as Node2D).global_position)
-			if d2 < best_d2:
-				best_d2 = d2
-				best_node = n as Node2D
-				best_kind = "actor"
-				best_id = cid
-	for en in get_tree().get_nodes_in_group(&"combat_enemies"):
-		if not (en is Node2D):
-			continue
-		var e2d: Node2D = en as Node2D
-		if not _world_viewport.is_ancestor_of(e2d):
-			continue
-		var d2e: float = world_p.distance_squared_to(e2d.global_position)
-		if d2e < best_d2:
-			best_d2 = d2e
-			best_node = e2d
-			best_kind = "enemy"
-			best_id = StringName(str(e2d.get_instance_id()))
-	for co in get_tree().get_nodes_in_group(&"loot_corpses"):
-		if not (co is Node2D):
-			continue
-		var c2d: Node2D = co as Node2D
-		if not _world_viewport.is_ancestor_of(c2d):
-			continue
-		var d2c: float = world_p.distance_squared_to(c2d.global_position)
-		if d2c < best_d2:
-			best_d2 = d2c
-			best_node = c2d
-			best_kind = "corpse"
-			best_id = c2d.get_meta("corpse_id", &"") as StringName
-	for mo in get_tree().get_nodes_in_group(&"world_merchants"):
-		if not (mo is Node2D):
-			continue
-		var m2d: Node2D = mo as Node2D
-		if not _world_viewport.is_ancestor_of(m2d):
-			continue
-		var d2m: float = world_p.distance_squared_to(m2d.global_position)
-		if d2m < best_d2:
-			best_d2 = d2m
-			best_node = m2d
-			best_kind = "merchant"
-			best_id = m2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+	## Pass 1: NPCs/merchants win inside the pick radius so Mara is easy to right-click.
 	for np in get_tree().get_nodes_in_group(&"world_npcs"):
 		if not (np is Node2D):
 			continue
 		var n2d: Node2D = np as Node2D
 		if not _world_viewport.is_ancestor_of(n2d):
 			continue
-		if n2d.is_in_group(&"world_merchants"):
-			continue
 		var d2n: float = world_p.distance_squared_to(n2d.global_position)
-		if d2n < best_d2:
-			best_d2 = d2n
-			best_node = n2d
+		if d2n > pick_r2 or d2n >= best_d2:
+			continue
+		best_d2 = d2n
+		best_node = n2d
+		if n2d.is_in_group(&"world_merchants"):
+			best_kind = "merchant"
+			best_id = n2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+		else:
 			best_kind = "npc"
 			best_id = n2d.get_meta("npc_id", &"") as StringName
-	if best_node == null or best_d2 > pick_r2:
+	for mo in get_tree().get_nodes_in_group(&"world_merchants"):
+		if not (mo is Node2D):
+			continue
+		var m2d: Node2D = mo as Node2D
+		if not _world_viewport.is_ancestor_of(m2d):
+			continue
+		if m2d.is_in_group(&"world_npcs"):
+			continue
+		var d2m: float = world_p.distance_squared_to(m2d.global_position)
+		if d2m > pick_r2 or d2m >= best_d2:
+			continue
+		best_d2 = d2m
+		best_node = m2d
+		best_kind = "merchant"
+		best_id = m2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+	## Pass 2: enemies / corpses / party only when no NPC hit.
+	if best_node == null:
+		for en in get_tree().get_nodes_in_group(&"combat_enemies"):
+			if not (en is Node2D):
+				continue
+			var e2d: Node2D = en as Node2D
+			if not _world_viewport.is_ancestor_of(e2d):
+				continue
+			var d2e: float = world_p.distance_squared_to(e2d.global_position)
+			if d2e > pick_r2 or d2e >= best_d2:
+				continue
+			best_d2 = d2e
+			best_node = e2d
+			best_kind = "enemy"
+			best_id = StringName(str(e2d.get_instance_id()))
+		for co in get_tree().get_nodes_in_group(&"loot_corpses"):
+			if not (co is Node2D):
+				continue
+			var c2d: Node2D = co as Node2D
+			if not _world_viewport.is_ancestor_of(c2d):
+				continue
+			var d2c: float = world_p.distance_squared_to(c2d.global_position)
+			if d2c > pick_r2 or d2c >= best_d2:
+				continue
+			best_d2 = d2c
+			best_node = c2d
+			best_kind = "corpse"
+			best_id = c2d.get_meta("corpse_id", &"") as StringName
+		for cid in _world_actor_by_id.keys():
+			var n: Node = _world_actor_by_id[cid]
+			if not (n is Node2D):
+				continue
+			if not _world_viewport.is_ancestor_of(n):
+				continue
+			var d2: float = world_p.distance_squared_to((n as Node2D).global_position)
+			if d2 > pick_r2 or d2 >= best_d2:
+				continue
+			best_d2 = d2
+			best_node = n as Node2D
+			best_kind = "actor"
+			best_id = cid
+	if best_node == null:
 		_selection_world_kind = "none"
 		_selection_world_id = &""
 		_selection_world_node = null

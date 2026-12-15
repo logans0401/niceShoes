@@ -17,12 +17,19 @@ const BOB_SPEED := 2.2
 const HEAD_LEAN := 4.5
 const LANTERN_REACH := 11.0
 const LANTERN_SIDE := 4.5
+const WEAPON_REACH := 10.0
+const WEAPON_SIDE := 7.5
+const OFFHAND_SIDE := 5.5
 
 var _kind: String = "hero"
 var _facing: Vector2 = Vector2.DOWN
 var _cloak: Color = CLOAK_WARM
 var _has_tint: bool = false
 var _time: float = 0.0
+## Main-hand silhouette: "", "sword", "staff", "bow".
+var _weapon_kind: String = ""
+## Off-hand silhouette: "", "shield".
+var _offhand_kind: String = ""
 
 
 func _process(delta: float) -> void:
@@ -50,6 +57,40 @@ func set_kind(kind: String) -> void:
 	queue_redraw()
 
 
+func set_weapon_kind(kind: String) -> void:
+	_weapon_kind = _normalize_weapon_kind(kind)
+	queue_redraw()
+
+
+func clear_weapon() -> void:
+	_weapon_kind = ""
+	queue_redraw()
+
+
+func set_offhand_kind(kind: String) -> void:
+	_offhand_kind = _normalize_offhand_kind(kind)
+	queue_redraw()
+
+
+func clear_offhand() -> void:
+	_offhand_kind = ""
+	queue_redraw()
+
+
+func clear_equipment_visuals() -> void:
+	_weapon_kind = ""
+	_offhand_kind = ""
+	queue_redraw()
+
+
+func get_weapon_kind() -> String:
+	return _weapon_kind
+
+
+func get_offhand_kind() -> String:
+	return _offhand_kind
+
+
 func _normalize_kind(kind: String) -> String:
 	var next := kind.strip_edges().to_lower()
 	match next:
@@ -75,6 +116,32 @@ func _palette_for(kind: String) -> Color:
 			return CLOAK_WARM
 
 
+func _normalize_weapon_kind(kind: String) -> String:
+	var next := kind.strip_edges().to_lower()
+	if next.is_empty() or next == "none" or next == "clear":
+		return ""
+	match next:
+		"sword", "melee", "blade", "iron_sword":
+			return "sword"
+		"staff", "casting", "wand", "rod":
+			return "staff"
+		"bow", "missile", "short_bow", "crossbow":
+			return "bow"
+		_:
+			return ""
+
+
+func _normalize_offhand_kind(kind: String) -> String:
+	var next := kind.strip_edges().to_lower()
+	if next.is_empty() or next == "none" or next == "clear":
+		return ""
+	match next:
+		"shield", "shield_offhand", "wood_shield", "offhand_shield":
+			return "shield"
+		_:
+			return ""
+
+
 func _face_dir() -> Vector2:
 	if _facing.length_squared() < 0.0001:
 		return Vector2.DOWN
@@ -90,7 +157,9 @@ func _draw() -> void:
 	_draw_cloak(origin, face)
 	_draw_kind_marks(origin, face)
 	_draw_head(origin, face, side)
+	_draw_offhand(origin, face, side)
 	_draw_lantern(origin, face, side)
+	_draw_weapon(origin, face, side)
 
 
 func _draw_ground_glow(origin: Vector2, face: Vector2) -> void:
@@ -223,6 +292,98 @@ func _draw_lantern(origin: Vector2, face: Vector2, side: Vector2) -> void:
 	draw_circle(at, radius, LANTERN)
 	draw_circle(at, radius * 0.45, Color(1.0, 0.96, 0.82, 1.0))
 	draw_line(at + Vector2(0.0, -radius), at + Vector2(0.0, -radius - 3.5), INK, 1.2, true)
+
+
+func _weapon_hand_anchor(origin: Vector2, face: Vector2, side: Vector2) -> Vector2:
+	## Opposite the lantern so both read; still follows facing.
+	var hand := origin + Vector2(0.0, -4.0) + face * (WEAPON_REACH * 0.35) - side * WEAPON_SIDE
+	if _kind == "lurker":
+		hand = origin + Vector2(0.0, 1.0) + face * 8.0 - side * 5.0
+	elif _kind == "warden":
+		hand = origin + Vector2(0.0, -12.0) + face * 4.0 - side * WEAPON_SIDE
+	return hand
+
+
+func _offhand_anchor(origin: Vector2, face: Vector2, side: Vector2) -> Vector2:
+	var hand := origin + Vector2(0.0, -5.0) + face * (LANTERN_REACH * 0.55) + side * OFFHAND_SIDE
+	if _kind == "lurker":
+		hand = origin + Vector2(0.0, 2.0) + face * 6.0 + side * 4.5
+	elif _kind == "warden":
+		hand = origin + Vector2(0.0, -14.0) + face * 2.0 + side * OFFHAND_SIDE
+	return hand
+
+
+func _draw_weapon(origin: Vector2, face: Vector2, side: Vector2) -> void:
+	if _weapon_kind.is_empty():
+		return
+	var grip := _weapon_hand_anchor(origin, face, side)
+	match _weapon_kind:
+		"sword":
+			_draw_sword(grip, face, side)
+		"staff":
+			_draw_staff(grip, face)
+		"bow":
+			_draw_bow(grip, face, side)
+
+
+func _draw_offhand(origin: Vector2, face: Vector2, side: Vector2) -> void:
+	if _offhand_kind != "shield":
+		return
+	_draw_shield(_offhand_anchor(origin, face, side), face, side)
+
+
+func _draw_sword(grip: Vector2, face: Vector2, side: Vector2) -> void:
+	var tip := grip + face * 14.0 - Vector2(0.0, 6.0)
+	var guard_a := grip + face * 2.5 + side * 3.2
+	var guard_b := grip + face * 2.5 - side * 3.2
+	var pommel := grip - face * 2.2 + Vector2(0.0, 1.5)
+	draw_line(pommel, tip, IRON, 2.4, true)
+	draw_line(pommel, tip, INK, 1.15, true)
+	draw_line(guard_a, guard_b, GOLD, 2.0, true)
+	draw_line(guard_a, guard_b, INK, 1.1, true)
+	draw_circle(pommel, 1.6, IRON.darkened(0.15))
+	draw_arc(pommel, 1.6, 0.0, TAU, 10, INK, 1.0, true)
+
+
+func _draw_staff(grip: Vector2, face: Vector2) -> void:
+	var butt := grip - face * 4.0 + Vector2(0.0, 10.0)
+	var crown := grip + face * 6.0 - Vector2(0.0, 16.0)
+	draw_line(butt, crown, NPC_CLOTH.lightened(0.1), 2.8, true)
+	draw_line(butt, crown, INK, 1.2, true)
+	draw_circle(crown, 2.8, TEAL.lightened(0.15))
+	draw_arc(crown, 2.8, 0.0, TAU, 12, INK, 1.2, true)
+	draw_circle(crown, 1.1, LANTERN)
+
+
+func _draw_bow(grip: Vector2, face: Vector2, side: Vector2) -> void:
+	var mid := grip + face * 2.0 - side * 1.5
+	var tip_a := mid + face * 5.0 - Vector2(0.0, 11.0) - side * 1.0
+	var tip_b := mid - face * 2.0 + Vector2(0.0, 10.0) - side * 1.0
+	var belly := mid - side * 5.5
+	var arc := PackedVector2Array([tip_a, belly, tip_b])
+	draw_polyline(arc, RUST.darkened(0.08), 2.2, true)
+	draw_polyline(arc, INK, 1.15, true)
+	draw_line(tip_a, tip_b, FACE_CREAM.darkened(0.12), 1.1, true)
+	draw_line(tip_a, tip_b, INK, 0.9, true)
+
+
+func _draw_shield(grip: Vector2, face: Vector2, side: Vector2) -> void:
+	var center := grip + face * 1.5 + side * 1.0
+	var half_w := 5.5
+	var half_h := 6.5
+	var plate := PackedVector2Array(
+		[
+			center + Vector2(-half_w, -half_h * 0.55) + face * 1.2,
+			center + Vector2(half_w * 0.35, -half_h) + face * 0.5,
+			center + Vector2(half_w, half_h * 0.2),
+			center + Vector2(0.0, half_h),
+			center + Vector2(-half_w * 0.85, half_h * 0.35) - face * 0.8,
+		]
+	)
+	draw_colored_polygon(plate, IRON.lightened(0.08))
+	_stroke(plate, INK, 1.35)
+	draw_circle(center, 1.8, GOLD.darkened(0.1))
+	draw_arc(center, 1.8, 0.0, TAU, 10, INK, 1.0, true)
 
 
 func _stroke(pts: PackedVector2Array, color: Color, width: float) -> void:

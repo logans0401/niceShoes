@@ -86,7 +86,15 @@ static func get_map_def(map_id: StringName) -> Dictionary:
 						"position": Vector2(h.x * 0.28, -h.y * 0.1),
 					},
 				],
-				"enemies": [],
+				"enemies":
+				[
+					{
+						"role": "bandit",
+						"name": "millhaven_bandit_1",
+						## South road approach — fightable without leaving starter town.
+						"position": Vector2(h.x * 0.1, h.y * 0.45),
+					},
+				],
 				"portals":
 				[
 					{
