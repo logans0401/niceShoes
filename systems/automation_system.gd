@@ -15,6 +15,9 @@ signal runner_queue_changed(runner_id: StringName)
 ## Emitted once per tick while a world-driven HUNT task is active (not `sim_only`). UI/world resolves
 ## targets and may mutate `task.data` (e.g. `kills_achieved`).
 signal hunt_world_pulse(runner_id: StringName, task: Variant)
+## Emitted once per tick while a world-driven NAVIGATE_MAP / USE_PORTAL task is active (not `sim_only`).
+## Shell/world drives portals and may set `task.data["external_done"]` or `arrived_map`.
+signal travel_world_pulse(runner_id: StringName, task: Variant)
 ## Emitted once per tick while ASSIST_COMBAT is active; shell steers the runner's character toward
 ## enemies threatening `task.data["ally_character_id"]`.
 signal assist_world_pulse(runner_id: StringName, task: Variant)
@@ -28,7 +31,14 @@ enum TaskType {
 	MOVE_TO,
 	INTERACT,
 	WAIT,
+	## Travel between maps. Expected `task.data` keys:
+	## - `target_map` / `map_id`: String destination map id
+	## - `use_external_completion`: true for world-driven travel (shell sets `external_done`)
+	## - `external_done`: set by shell when current map == target
+	## - `arrived_map` (optional): when equal to target, task completes without waiting for `external_done`
+	## - `sim_only`: true to stub with `sim_ticks` instead of `travel_world_pulse`
 	NAVIGATE_MAP,
+	## Same data contract as NAVIGATE_MAP; optional `portal_id` for which portal to use.
 	USE_PORTAL,
 	HUNT,
 	SEARCH_LOOT,
@@ -532,11 +542,28 @@ func _advance_task(st: _QueueState, task: AutomationTask, _delta: float) -> bool
 				task.data["announce_quest"] = false
 				_log(st, "Quest: %s" % qid)
 		TaskType.NAVIGATE_MAP, TaskType.USE_PORTAL:
+			## Data contract: target_map/map_id, use_external_completion, external_done,
+			## optional arrived_map (equals target → done). See enum comments.
 			var map_name: String = str(task.data.get("map_id", task.data.get("target_map", "")))
 			var portal: String = str(task.data.get("portal_id", ""))
 			if task.data.get("announce_nav", true):
 				task.data["announce_nav"] = false
 				_log(st, "Navigate map=%s portal=%s" % [map_name, portal])
+			var travel_sim_only: bool = bool(task.data.get("sim_only", false))
+			var travel_external: bool = bool(task.data.get("use_external_completion", false))
+			## World-driven: pulse each tick; never fall through to default sim_ticks.
+			if not travel_sim_only or travel_external:
+				if not travel_sim_only:
+					travel_world_pulse.emit(st.runner_id, task)
+				if travel_external and bool(task.data.get("external_done", false)):
+					return true
+				var target_map: String = str(
+					task.data.get("target_map", task.data.get("map_id", ""))
+				)
+				var arrived: String = str(task.data.get("arrived_map", ""))
+				if target_map != "" and arrived == target_map:
+					return true
+				return false
 		TaskType.HUNT:
 			if task.data.get("announce_hunt", true):
 				task.data["announce_hunt"] = false
