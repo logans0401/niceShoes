@@ -2580,6 +2580,7 @@ func _spawn_default_merchant_marker() -> void:
 	node.name = "Merchant_%s" % String(_DEFAULT_MERCHANT_ID)
 	node.set_meta("merchant_id", _DEFAULT_MERCHANT_ID)
 	node.set_meta("label", "Merchant")
+	node.set_meta("display_name", "Merchant")
 	node.set_meta("npc_id", &"bram")
 	node.global_position = Vector2(168.0, 0.0)
 	node.add_to_group(&"world_merchants")
@@ -5362,12 +5363,8 @@ func _on_world_viewport_container_gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			var world_pr: Vector2 = _container_local_to_world_2d(mb.position)
 			_pick_world_at_world_pos(world_pr)
-			## Right-click talks to NPCs/merchants; enemies open attack context.
-			if _selection_world_kind == "npc" or _selection_world_kind == "merchant":
-				if _selection_world_node is Node2D:
-					_talk_to_npc_node(_selection_world_node as Node2D)
-			else:
-				_show_selection_context_menu_at(mb.global_position)
+			## Always open the selection context menu (Talk is a menu item — not direct talk).
+			_show_selection_context_menu_at(mb.global_position)
 			_world_viewport_container.accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -5398,7 +5395,7 @@ func _pick_world_at_world_pos(world_p: Vector2) -> void:
 	var best_d2: float = INF
 	var best_kind: String = "none"
 	var best_id: StringName = &""
-	## Pass 1: NPCs/merchants win inside the pick radius so Mara is easy to right-click.
+	## Pass 1: NPCs/merchants win inside the pick radius so Mara is easy to left-click select.
 	for np in get_tree().get_nodes_in_group(&"world_npcs"):
 		if not (np is Node2D):
 			continue
@@ -5611,9 +5608,26 @@ func _refresh_selection_portrait() -> void:
 			_sync_ui_attack_to_selection()
 			_refresh_panel_b_auxiliary()
 			return
+		if _selection_world_kind == "npc":
+			var npc_name: String = str(
+				_selection_world_node.get_meta("display_name", String(_selection_world_id))
+			)
+			if npc_name.strip_edges().is_empty():
+				npc_name = String(_selection_world_id)
+			_bb_title.text = npc_name
+			_bb_subtitle.text = "NPC · %s" % String(_selection_world_id)
+			_bb_portrait.texture = null
+			_bb_fallback.color = Color(0.46, 0.32, 0.22, 1.0)
+			_bb_fallback.visible = true
+			_sync_ui_attack_to_selection()
+			_refresh_panel_b_auxiliary()
+			return
 		if _selection_world_kind == "merchant":
-			_bb_title.text = "Merchant"
-			_bb_subtitle.text = "Buy and sell goods"
+			var m_name: String = str(_selection_world_node.get_meta("display_name", "Merchant"))
+			if m_name.strip_edges().is_empty():
+				m_name = "Merchant"
+			_bb_title.text = m_name
+			_bb_subtitle.text = "Merchant · %s" % String(_selection_world_id)
 			_bb_portrait.texture = null
 			_bb_fallback.color = Color(0.95, 0.78, 0.24, 1.0)
 			_bb_fallback.visible = true
@@ -6686,10 +6700,24 @@ func _build_inspect_text() -> String:
 		lines.append("Use Loot to view this corpse's contents.")
 	elif (
 		_selection_portrait_source == "world"
+		and _selection_world_kind == "npc"
+		and _selection_world_node != null
+	):
+		lines.append("[b]NPC[/b]")
+		var npc_disp: String = str(
+			_selection_world_node.get_meta("display_name", String(_selection_world_id))
+		)
+		lines.append("Name: %s" % npc_disp)
+		lines.append("Id: %s" % String(_selection_world_id))
+		lines.append("Right-click → Talk to converse or advance quests.")
+	elif (
+		_selection_portrait_source == "world"
 		and _selection_world_kind == "merchant"
 		and _selection_world_node != null
 	):
 		lines.append("[b]Merchant[/b]")
+		var m_disp: String = str(_selection_world_node.get_meta("display_name", "Merchant"))
+		lines.append("Name: %s" % m_disp)
 		lines.append("Id: %s" % String(_selection_world_id))
 		lines.append("This merchant buys and sells goods.")
 		lines.append("Currency: unlimited")
