@@ -3071,6 +3071,11 @@ func _stash_visible_character_poses() -> void:
 		var body: Node2D = _world_actor_by_id[cid] as Node2D
 		if body == null:
 			continue
+		## Skip characters already assigned to another map (pending / completed travel).
+		## Re-stashing them from the old body would wipe their destination pose.
+		var assigned: StringName = _character_map_by_id.get(cid, _current_map_id) as StringName
+		if assigned != _current_map_id:
+			continue
 		_character_pos_by_id[cid] = body.global_position
 		_character_map_by_id[cid] = _current_map_id
 
@@ -3138,6 +3143,7 @@ func _load_world_map(
 	_sync_world_actors(false)
 	_apply_world_control_focus()
 	_snap_focus_follow_camera()
+	call_deferred(&"_snap_focus_follow_camera")
 	_refresh_zone_label()
 	_portal_arrive_immunity_sec = _PORTAL_ARRIVE_IMMUNITY_SEC
 	_portal_travel_lock = false
@@ -3187,6 +3193,7 @@ func _travel_character_to_map(
 	if to_map == from_map:
 		_portal_travel_lock = false
 		return
+	## Stash others first, then assign traveler destination (stash skips reassigned maps).
 	_stash_visible_character_poses()
 	var portal_pos: Vector2 = WorldCatalog.portal_position(to_map, arrival_portal)
 	var arrival_pos: Vector2 = portal_pos + _portal_arrival_clearance(portal_pos)
@@ -3198,7 +3205,15 @@ func _travel_character_to_map(
 		"[travel] Arrived in %s." % WorldCatalog.map_display_name(to_map),
 		cid,
 	)
-	if cid == _focus_character_id:
+	## Controlled/focus traveler: load their destination and put the camera on them.
+	## Also treat "is_controlled" walker as the view owner when focus id mismatches.
+	var follow_traveler: bool = cid == _focus_character_id
+	if not follow_traveler and _world_actor_by_id.has(cid):
+		var walker: Node = _world_actor_by_id[cid] as Node
+		if walker != null and walker.get("is_controlled") == true:
+			_focus_character_id = cid
+			follow_traveler = true
+	if follow_traveler:
 		if _map_transition != null:
 			_map_transition.request_transition(from_map, to_map, from_portal)
 		_load_world_map(to_map)
