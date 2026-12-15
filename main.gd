@@ -66,10 +66,6 @@ func _bootstrap_systems() -> void:
 func _seed_demo_content() -> void:
 	var merchant: MerchantSystem = _systems.get_node("MerchantSystem") as MerchantSystem
 
-	var quest: QuestSystem = _systems.get_node("QuestSystem") as QuestSystem
-	if quest != null:
-		quest.seed_demo_journal()
-
 	(
 		merchant
 		. set_merchant_stock(
