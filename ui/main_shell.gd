@@ -145,6 +145,10 @@ var _actors_root: Node2D = null
 var _world_map_node: Node = null
 var _current_map_id: StringName = WorldCatalog.START_MAP_ID
 var _portal_travel_lock: bool = false
+## Ignore portal triggers briefly after arrival so spawn-inside-hitbox does not bounce.
+var _portal_arrive_immunity_sec: float = 0.0
+const _PORTAL_ARRIVE_IMMUNITY_SEC := 0.55
+const _PORTAL_ARRIVAL_CLEARANCE_PX := 96.0
 ## character_id -> CharacterBody2D (world presence)
 var _world_actor_by_id: Dictionary = {}
 var _corpse_node_by_id: Dictionary = {}
@@ -242,7 +246,7 @@ func _physics_process(delta: float) -> void:
 		_tick_automation_support_evaluation()
 		_automation.tick(delta)
 	_apply_follow_movement(delta)
-	_tick_portal_proximity_travel()
+	_tick_portal_proximity_travel(delta)
 	_sync_trade_positions_from_world()
 	_tick_player_spell_cast(delta)
 	_tick_ui_directed_attack(delta)
@@ -256,8 +260,11 @@ func _physics_process(delta: float) -> void:
 	_tick_selection_inspect_refresh()
 
 
-func _tick_portal_proximity_travel() -> void:
+func _tick_portal_proximity_travel(delta: float) -> void:
 	## Backup if Area2D misses the controlled body in the SubViewport.
+	if _portal_arrive_immunity_sec > 0.0:
+		_portal_arrive_immunity_sec = maxf(0.0, _portal_arrive_immunity_sec - delta)
+		return
 	if _portal_travel_lock or _world_viewport == null:
 		return
 	var focus_body: Node2D = _world_actor_by_id.get(_focus_character_id) as Node2D
@@ -3045,14 +3052,19 @@ func _load_world_map(
 	_register_map_merchants()
 	if _merchant_node_by_id.is_empty():
 		_spawn_default_merchant_marker()
-	_sync_world_actors()
+	## Spawn first without enabling cameras — otherwise Camera2D smoothing tracks (0,0)
+	## then lags behind the post-arrival teleport (wonky gate view).
+	_sync_world_actors(false)
 	var spawn_at := Vector2.ZERO
+	var portal_pos := Vector2.ZERO
 	if arrival_portal != &"":
 		if instance.has_method("get_portal_position"):
-			spawn_at = instance.call("get_portal_position", arrival_portal) as Vector2
+			portal_pos = instance.call("get_portal_position", arrival_portal) as Vector2
 		else:
-			spawn_at = WorldCatalog.portal_position(map_id, arrival_portal)
-		spawn_at += Vector2(0.0, 48.0)
+			portal_pos = WorldCatalog.portal_position(map_id, arrival_portal)
+		spawn_at = portal_pos + _portal_arrival_clearance(portal_pos)
+	elif not initial and party_anchor != Vector2.ZERO:
+		spawn_at = party_anchor
 	var i := 0
 	for cid2 in _world_actor_by_id.keys():
 		var wa: Node2D = _world_actor_by_id[cid2] as Node2D
@@ -3065,16 +3077,34 @@ func _load_world_map(
 			off = Vector2(float(i) * _PORTAL_PARTY_SPACING_PX, 0.0)
 		wa.global_position = spawn_at + off
 		i += 1
+	## Enable control camera only after party is at the arrival spot, then snap smoothing.
+	_apply_world_control_focus()
+	_snap_focus_follow_camera()
 	_refresh_zone_label()
+	_portal_arrive_immunity_sec = _PORTAL_ARRIVE_IMMUNITY_SEC
 	_portal_travel_lock = false
 	if _map_transition != null:
 		_map_transition.notify_loaded(map_id)
 
 
+func _portal_arrival_clearance(portal_pos: Vector2) -> Vector2:
+	## Step toward map center so the party clears the portal Area2D (half-size ~52).
+	var toward := -portal_pos
+	if toward.length_squared() < 1.0:
+		toward = Vector2.DOWN
+	return toward.normalized() * _PORTAL_ARRIVAL_CLEARANCE_PX
+
+
+func _snap_focus_follow_camera() -> void:
+	var focus_n: Node = _world_actor_by_id.get(_focus_character_id) as Node
+	if focus_n != null and focus_n.has_method("snap_follow_camera"):
+		focus_n.call("snap_follow_camera")
+
+
 func _on_portal_body_entered(
 	portal_id: StringName, to_map: StringName, arrival_portal: StringName, body: Node
 ) -> void:
-	if _portal_travel_lock:
+	if _portal_travel_lock or _portal_arrive_immunity_sec > 0.0:
 		return
 	if body == null or not body.is_in_group(&"world_party_actors"):
 		return
@@ -3280,7 +3310,7 @@ func _portrait_color_for(id: StringName) -> Color:
 	return Color.from_hsv(h, 0.5, 0.55, 1.0)
 
 
-func _sync_world_actors() -> void:
+func _sync_world_actors(apply_focus: bool = true) -> void:
 	if _actors_root == null or _registry == null:
 		return
 	## All logged-in characters stay in the world regardless of which group is active (party switch is UI context only).
@@ -3315,7 +3345,8 @@ func _sync_world_actors() -> void:
 			wa.position = Vector2(spawn_x, 0.0)
 			_actors_root.add_child(wa)
 			_world_actor_by_id[cid2] = wa
-	_apply_world_control_focus()
+	if apply_focus:
+		_apply_world_control_focus()
 	_sync_world_actor_colors_from_cards()
 	_ensure_meditation_signals_on_actors()
 	_refresh_login_button_states()
@@ -3326,6 +3357,8 @@ func _apply_world_control_focus() -> void:
 		var node: Node = _world_actor_by_id[cid] as Node
 		if node != null and node.has_method("set_controlled"):
 			node.set_controlled(cid == _focus_character_id)
+		if cid == _focus_character_id and node != null and node.has_method("snap_follow_camera"):
+			node.call("snap_follow_camera")
 
 
 func _sync_trade_positions_from_world() -> void:

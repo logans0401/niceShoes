@@ -99,7 +99,16 @@ func set_controlled(on: bool) -> void:
 	if _cam != null:
 		_cam.enabled = on
 		if on:
+			snap_follow_camera()
 			call_deferred(&"_apply_default_play_zoom")
+
+
+## Snap Camera2D after teleports — position smoothing otherwise lags from the pre-move spot.
+func snap_follow_camera() -> void:
+	if _cam == null or not is_instance_valid(_cam):
+		return
+	_cam.reset_smoothing()
+	_cam.force_update_scroll()
 
 
 func adjust_camera_zoom_wheel(zoom_in: bool) -> void:
@@ -126,6 +135,7 @@ func _apply_default_play_zoom() -> void:
 	if z > 0.0:
 		z = clampf(z, GameConstants.CAMERA_ZOOM_MIN, GameConstants.CAMERA_ZOOM_MAX)
 		_cam.zoom = Vector2(z, z)
+	snap_follow_camera()
 
 
 func set_automation_velocity(v: Vector2) -> void:
