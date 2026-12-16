@@ -121,7 +121,7 @@ const _PROGRESSION_ROW_MIN_HEIGHT_PX := 42
 const _PROGRESSION_RAISE_BTN_MIN_HEIGHT_PX := 32
 var _tab_button_group: ButtonGroup = ButtonGroup.new()
 var _tab_index: int = 0
-const _AUTOMATION_PANEL_REVISION: int = 10
+const _AUTOMATION_PANEL_REVISION: int = 11
 var _automation_tab_built_revision: int = 0
 var _lbl_automation_context: Label = null
 
@@ -140,6 +140,8 @@ var _portal_travel_lock: bool = false
 var _portal_arrive_immunity_sec: float = 0.0
 const _PORTAL_ARRIVE_IMMUNITY_SEC := 0.55
 const _PORTAL_ARRIVAL_CLEARANCE_PX := 96.0
+const _PORTAL_COMPANION_STEP_PX := 36.0
+const _FOLLOW_CHASE_SPEED := 170.0
 ## character_id -> map_id (independent presence; only travelers change maps).
 var _character_map_by_id: Dictionary = {}
 ## character_id -> Vector2 last pose on that character's map.
@@ -295,6 +297,8 @@ func _tick_portal_proximity_travel(delta: float) -> void:
 			var arrival: StringName = p2d.get_meta("arrival_portal", &"") as StringName
 			var portal_id: StringName = p2d.get_meta("portal_id", &"") as StringName
 			if to_map == &"" or to_map == _character_map_of(cid):
+				continue
+			if _blocks_solo_portal_travel(cid):
 				continue
 			_portal_travel_lock = true
 			call_deferred(&"_travel_character_to_map", cid, to_map, arrival, portal_id)
@@ -1710,9 +1714,10 @@ func _on_assist_world_pulse(_runner_id: StringName, task: Variant) -> void:
 		return
 	var at: AutomationSystem.AutomationTask = task as AutomationSystem.AutomationTask
 	var cid: StringName = _resolve_runner_to_character_id(_runner_id)
-	var ally_id: StringName = _focus_character_id
-	at.data["ally_character_id"] = ally_id
+	var ally_id: StringName = at.bound_character_id()
 	if cid == &"" or ally_id == &"" or ally_id == cid:
+		return
+	if not _leader_body_on_current_map(ally_id):
 		return
 	if _try_assist_heal(cid, ally_id, at):
 		return
@@ -2851,6 +2856,158 @@ func _character_map_of(cid: StringName) -> StringName:
 	return _character_map_by_id.get(cid, WorldCatalog.START_MAP_ID) as StringName
 
 
+func _character_is_logged_in(cid: StringName) -> bool:
+	if _registry == null or cid == &"":
+		return false
+	var data: Resource = _registry.get_character(cid)
+	return data != null and bool(data.is_logged_in)
+
+
+func _character_label(cid: StringName) -> String:
+	if _registry != null and cid != &"":
+		var data: Resource = _registry.get_character(cid)
+		if data != null:
+			var nm := str(data.user_name)
+			if not nm.is_empty():
+				return nm
+	return String(cid)
+
+
+func _leader_body_on_current_map(leader_id: StringName) -> bool:
+	return _world_actor_by_id.get(leader_id) is Node2D
+
+
+func _automation_bound_leader(cid: StringName) -> StringName:
+	if _automation == null or cid == &"":
+		return &""
+	var task_var: Variant = _automation.get_active_task_for(cid)
+	if task_var == null or not (task_var is AutomationSystem.AutomationTask):
+		return &""
+	return (task_var as AutomationSystem.AutomationTask).bound_character_id()
+
+
+func _blocks_solo_portal_travel(cid: StringName) -> bool:
+	## Assigned followers wait for their leader instead of stepping through a gate alone.
+	if cid == &"" or cid == _focus_character_id:
+		return false
+	var leader_id: StringName = _automation_bound_leader(cid)
+	if leader_id == &"" or leader_id == cid or not _character_is_logged_in(leader_id):
+		return false
+	if _leader_body_on_current_map(leader_id):
+		return true
+	return _character_map_of(leader_id) == _current_map_id
+
+
+func _portal_companion_ids(traveler_id: StringName, from_map: StringName) -> Array[StringName]:
+	var present: Array = []
+	var bound: Dictionary = {}
+	var skip: Dictionary = {}
+	if _focus_character_id != &"" and _focus_character_id != traveler_id:
+		skip[_focus_character_id] = true
+	var sources: Array = []
+	if _registry != null and _registry.has_method("list_character_ids"):
+		for listed_id in _registry.list_character_ids():
+			sources.append(listed_id)
+	else:
+		for listed_id in _world_actor_by_id.keys():
+			sources.append(listed_id)
+	for raw in sources:
+		var cid := StringName(str(raw))
+		if cid == &"" or not _character_is_logged_in(cid):
+			continue
+		if _character_map_of(cid) != from_map:
+			continue
+		present.append(cid)
+		var leader_id: StringName = _automation_bound_leader(cid)
+		if leader_id != &"":
+			bound[cid] = leader_id
+	return AutomationSystem.collect_portal_companions(traveler_id, present, bound, skip)
+
+
+func _set_hunt_nav(body: Node, active: bool) -> void:
+	if body != null and body.has_method("set_hunt_navigation_active"):
+		body.set_hunt_navigation_active(active)
+
+
+func _chase_velocity(from_p: Vector2, to_p: Vector2) -> Vector2:
+	var diff: Vector2 = to_p - from_p
+	if diff.length_squared() < 1.0:
+		return Vector2.ZERO
+	return diff.normalized() * _FOLLOW_CHASE_SPEED
+
+
+func _automation_motion_for(
+	cid: StringName,
+	body: Node2D,
+	at: AutomationSystem.AutomationTask,
+	prey_hunters: Dictionary,
+) -> Dictionary:
+	var motion := {"velocity": Vector2.ZERO, "use_nav": false}
+	var leader_id: StringName = at.bound_character_id()
+	if leader_id == &"" or leader_id == cid or not _character_is_logged_in(leader_id):
+		_set_hunt_nav(body, false)
+		return motion
+	var leader_body: Node2D = _world_actor_by_id.get(leader_id) as Node2D
+	if leader_body == null:
+		_set_hunt_nav(body, false)
+		var leader_map: StringName = _character_map_of(leader_id)
+		if leader_map == _current_map_id:
+			return motion
+		var hop: Dictionary = WorldCatalog.next_portal_toward(_current_map_id, leader_map)
+		if hop.is_empty():
+			return motion
+		var portal_pos: Vector2 = hop.get("position", Vector2.ZERO) as Vector2
+		motion["velocity"] = _chase_velocity(body.global_position, portal_pos)
+		return motion
+	if at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
+		var prey: Node2D = null
+		if not _assist_should_close_for_heal(cid, leader_id):
+			prey = _pick_assist_enemy_for_runner(cid, leader_id)
+		if prey != null and body.has_method("set_hunt_navigation_active"):
+			var reach: float = _engagement_range_for_hunter(cid)
+			var gap: float = body.global_position.distance_to(prey.global_position)
+			if gap > reach * 0.92:
+				motion["use_nav"] = true
+				body.set_hunt_navigation_active(true)
+				body.update_hunt_navigation_goal(_hunt_ring_goal_for(prey, cid, prey_hunters))
+				return motion
+		_set_hunt_nav(body, false)
+		motion["velocity"] = _follow_velocity_toward(
+			body.global_position, leader_body.global_position, at
+		)
+		return motion
+	if at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER:
+		_set_hunt_nav(body, false)
+		motion["velocity"] = _follow_velocity_toward(
+			body.global_position, leader_body.global_position, at
+		)
+		return motion
+	_set_hunt_nav(body, false)
+	return motion
+
+
+func _automation_assignment_label(cid: StringName) -> String:
+	if _automation == null or cid == &"":
+		return "none"
+	var task_var: Variant = _automation.get_active_task_for(cid)
+	if task_var == null:
+		var queued: Array = _automation.get_queue_snapshot_for(cid)
+		if not queued.is_empty():
+			task_var = queued[0]
+	if task_var == null or not (task_var is AutomationSystem.AutomationTask):
+		return "none"
+	var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
+	var bound: StringName = at.bound_character_id()
+	if bound == &"":
+		return "none"
+	var verb := "Task"
+	if at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER:
+		verb = "Follow"
+	elif at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
+		verb = "Assist"
+	return "%s → %s" % [verb, _character_label(bound)]
+
+
 func _ensure_view_map_for_focus() -> void:
 	if _focus_character_id == &"":
 		_sync_world_actors()
@@ -2940,7 +3097,9 @@ func _on_portal_body_entered(
 	var cid: StringName = _party_character_id_from_world_body(body as Node2D)
 	if cid == &"":
 		return
-	## Only the body that entered the gate travels — others stay on this map.
+	if _blocks_solo_portal_travel(cid):
+		return
+	## The body that entered travels. Followers and assistants assigned to them are pulled through too.
 	_portal_travel_lock = true
 	call_deferred(&"_travel_character_to_map", cid, to_map, arrival_portal, portal_id)
 
@@ -2960,16 +3119,39 @@ func _travel_character_to_map(
 		return
 	## Stash others first, then assign traveler destination (stash skips reassigned maps).
 	_stash_visible_character_poses()
+	var companions: Array[StringName] = _portal_companion_ids(cid, from_map)
 	var portal_pos: Vector2 = WorldCatalog.portal_position(to_map, arrival_portal)
-	var arrival_pos: Vector2 = portal_pos + _portal_arrival_clearance(portal_pos)
+	var arrival_step: Vector2 = _portal_arrival_clearance(portal_pos)
+	var arrival_pos: Vector2 = portal_pos + arrival_step
 	_character_map_by_id[cid] = to_map
 	_character_pos_by_id[cid] = arrival_pos
+	var step_dir := arrival_step.normalized()
+	if step_dir.length_squared() < 0.01:
+		step_dir = Vector2.DOWN
+	for i in companions.size():
+		var comp_id: StringName = companions[i]
+		_character_map_by_id[comp_id] = to_map
+		_character_pos_by_id[comp_id] = (
+			arrival_pos + step_dir * _PORTAL_COMPANION_STEP_PX * float(i + 1)
+		)
 	if _quest != null and _quest.has_method("notify_travel"):
 		_quest.notify_travel(from_map, to_map)
 	_append_command_feed(
 		"[travel] Arrived in %s." % WorldCatalog.map_display_name(to_map),
 		cid,
 	)
+	for followed_id in companions:
+		_append_command_feed(
+			(
+				"[travel] %s followed %s through the gate into %s."
+				% [
+					_character_label(followed_id),
+					_character_label(cid),
+					WorldCatalog.map_display_name(to_map),
+				]
+			),
+			followed_id,
+		)
 	## Controlled/focus traveler: load their destination and put the camera on them.
 	## Also treat "is_controlled" walker as the view owner when focus id mismatches.
 	var follow_traveler: bool = cid == _focus_character_id
@@ -2983,10 +3165,14 @@ func _travel_character_to_map(
 			_map_transition.request_transition(from_map, to_map, from_portal)
 		_load_world_map(to_map)
 		return
-	## Non-focus traveler leaves the viewed map; remaining actors keep working.
-	if _world_actor_by_id.has(cid):
-		var dead: Node = _world_actor_by_id[cid] as Node
-		_world_actor_by_id.erase(cid)
+	## Non-focus travelers leave the viewed map; remaining actors keep working.
+	var leaving: Array[StringName] = [cid]
+	leaving.append_array(companions)
+	for leave_id in leaving:
+		if not _world_actor_by_id.has(leave_id):
+			continue
+		var dead: Node = _world_actor_by_id[leave_id] as Node
+		_world_actor_by_id.erase(leave_id)
 		if dead != null and is_instance_valid(dead):
 			dead.queue_free()
 	_portal_travel_lock = false
@@ -3349,10 +3535,11 @@ func _prey_hunters_map() -> Dictionary:
 			var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
 			var prey: Node2D = null
 			if at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
-				var ally_id: StringName = _focus_character_id
+				var ally_id: StringName = at.bound_character_id()
 				if (
 					ally_id != &""
 					and ally_id != cid
+					and _leader_body_on_current_map(ally_id)
 					and not _assist_should_close_for_heal(cid, ally_id)
 				):
 					prey = _pick_assist_enemy_for_runner(cid, ally_id)
@@ -3405,7 +3592,7 @@ func _follow_velocity_toward(
 	var tile_px: float = float(GameConstants.TILE_SIZE_PX)
 	var min_sep_px: float = tile_px * float(GameConstants.FOLLOW_MIN_SEPARATION_TILES)
 	var resume_px: float = tile_px * float(GameConstants.FOLLOW_RESUME_CHASE_TILES)
-	const FOLLOW_SPEED: float = 170.0
+	const FOLLOW_SPEED: float = _FOLLOW_CHASE_SPEED
 	const FOLLOW_BACKOFF_SPEED: float = 120.0
 	var diff: Vector2 = to_p - from_p
 	var dist: float = diff.length()
@@ -3435,8 +3622,6 @@ func _apply_follow_movement(_delta: float) -> void:
 	if _automation == null:
 		return
 	var prey_hunters: Dictionary = _prey_hunters_map()
-	var leader_id: StringName = _focus_character_id
-	var leader: Node2D = _world_actor_by_id.get(leader_id) as Node2D
 	for cid in _world_actor_by_id.keys():
 		var node: Node = _world_actor_by_id[cid]
 		if node == null or not node.has_method("set_automation_velocity"):
@@ -3444,39 +3629,24 @@ func _apply_follow_movement(_delta: float) -> void:
 		var vel := Vector2.ZERO
 		var use_nav: bool = false
 		var task_var: Variant = _automation.get_active_task_for(cid)
-		var stick: bool = false
-		if task_var != null and task_var is AutomationSystem.AutomationTask and node is Node2D:
+		if (
+			task_var != null
+			and task_var is AutomationSystem.AutomationTask
+			and node is Node2D
+			and cid != _focus_character_id
+		):
 			var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
-			var body: Node2D = node as Node2D
-			var leading: bool = leader != null and leader_id != cid
-			if at.type == AutomationSystem.TaskType.ASSIST_COMBAT and leading:
-				at.data["ally_character_id"] = leader_id
-				var prey: Node2D = null
-				if not _assist_should_close_for_heal(cid, leader_id):
-					prey = _pick_assist_enemy_for_runner(cid, leader_id)
-				if prey != null and body.has_method("set_hunt_navigation_active"):
-					var reach: float = _engagement_range_for_hunter(cid)
-					var gap: float = body.global_position.distance_to(prey.global_position)
-					if gap > reach * 0.92:
-						use_nav = true
-						body.set_hunt_navigation_active(true)
-						var goal: Vector2 = _hunt_ring_goal_for(prey, cid, prey_hunters)
-						body.update_hunt_navigation_goal(goal)
-					else:
-						body.set_hunt_navigation_active(false)
-				else:
-					if body.has_method("set_hunt_navigation_active"):
-						body.set_hunt_navigation_active(false)
-					stick = true
-			elif at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER and leading:
-				at.data["target_character_id"] = leader_id
-				if body.has_method("set_hunt_navigation_active"):
-					body.set_hunt_navigation_active(false)
-				stick = true
-			elif body.has_method("set_hunt_navigation_active"):
-				body.set_hunt_navigation_active(false)
-			if stick:
-				vel = _follow_velocity_toward(body.global_position, leader.global_position, at)
+			if (
+				at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER
+				or at.type == AutomationSystem.TaskType.ASSIST_COMBAT
+			):
+				var motion: Dictionary = _automation_motion_for(
+					cid, node as Node2D, at, prey_hunters
+				)
+				vel = motion.get("velocity", Vector2.ZERO) as Vector2
+				use_nav = bool(motion.get("use_nav", false))
+			elif node.has_method("set_hunt_navigation_active"):
+				node.set_hunt_navigation_active(false)
 		elif node.has_method("set_hunt_navigation_active"):
 			node.set_hunt_navigation_active(false)
 		if use_nav or cid == _focus_character_id:
@@ -3765,8 +3935,10 @@ func _ensure_automation_tab_controls() -> void:
 	var hint := Label.new()
 	hint.text = (
 		"Follow and Assist apply to the runner in Panel E. "
-		+ "That character sticks to whoever you are controlling in Panel B. "
-		+ "While you control them, you move them yourself."
+		+ "The command locks to the character selected in Panel B when you press the button. "
+		+ "Switching who you control does not retarget them. "
+		+ "While you control the runner, you move them yourself. "
+		+ "They take the same portal as the character they are assigned to."
 	)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(hint)
@@ -3831,28 +4003,36 @@ func _issue_party_command(task_type: int) -> void:
 			_automation_ui_log_character_id(),
 		)
 		return
+	var leader: StringName = _focus_character_id
+	if leader == &"" or leader == cid:
+		_append_command_feed(
+			"[ui] Select a different character in Panel B, then press Follow or Assist.",
+			cid,
+		)
+		return
 	_automation.clear_queue(_current_runner_id)
 	_automation.set_dispatch_held(_current_runner_id, false)
 	var t := AutomationSystem.AutomationTask.new()
 	t.type = task_type
 	t.interruptible = true
 	t.priority = 1
-	var leader: StringName = _focus_character_id
 	if task_type == AutomationSystem.TaskType.FOLLOW_CHARACTER:
-		t.label = "follow selected player"
+		t.label = "follow %s" % _character_label(leader)
 		t.data["target_character_id"] = leader
 		_append_command_feed(
-			"[ui] Follow armed for %s. They follow whoever you control." % String(cid),
+			"[ui] %s will follow %s." % [_character_label(cid), _character_label(leader)],
 			cid,
 		)
 	else:
-		t.label = "assist selected player"
+		t.label = "assist %s" % _character_label(leader)
 		t.data["ally_character_id"] = leader
-		var assist_line := (
-			"[ui] Assist armed for %s. They fight beside whoever you control and heal them when they know Heal."
-			% String(cid)
+		_append_command_feed(
+			(
+				"[ui] %s will assist %s. They fight beside that character and heal them when they know Heal."
+				% [_character_label(cid), _character_label(leader)]
+			),
+			cid,
 		)
-		_append_command_feed(assist_line, cid)
 	_automation.enqueue_for(_current_runner_id, t)
 
 
@@ -3881,15 +4061,10 @@ func _refresh_automation_context_label() -> void:
 		lines.append("Commanded character: %s" % nm)
 	var leader_name: String = "none"
 	if _focus_character_id != &"":
-		leader_name = String(_focus_character_id)
-		if _registry != null:
-			var leader_data: Resource = _registry.get_character(_focus_character_id)
-			if leader_data != null:
-				leader_name = str(leader_data.user_name)
-	lines.append("Selected player: %s" % leader_name)
-	lines.append(
-		"Follow stays near that player. Assist fights beside them and heals when Heal is known."
-	)
+		leader_name = _character_label(_focus_character_id)
+	lines.append("Selected player (new commands): %s" % leader_name)
+	lines.append("Current assignment: %s" % _automation_assignment_label(self_cid))
+	lines.append("Follow and Assist stay on the character you assigned, including through portals.")
 	_lbl_automation_context.text = "\n".join(lines)
 
 

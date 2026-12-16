@@ -22,6 +22,7 @@ const StatsSystemScr := preload("res://systems/stats_system.gd")
 const CombatSystemScr := preload("res://systems/combat_system.gd")
 const CombatBalanceScr := preload("res://data/combat_balance_config.gd")
 const AutomationSystemScr := preload("res://systems/automation_system.gd")
+const WorldCatalogScr := preload("res://data/world_catalog.gd")
 const GameConstantsScr := preload("res://scripts/game_constants.gd")
 const CharacterSchemaScr := preload("res://scripts/character_schema.gd")
 const MagicRulesScr := preload("res://scripts/magic_rules.gd")
@@ -83,6 +84,9 @@ func _run_all() -> int:
 		return 1
 	if not _test_automation():
 		push_error("test_harness: automation failed")
+		return 1
+	if not _test_automation_bound_leader_and_portal_companions():
+		push_error("test_harness: automation binding / portal companions failed")
 		return 1
 	if not _test_automation_priority_order():
 		push_error("test_harness: automation priority failed")
@@ -573,6 +577,41 @@ func _test_automation() -> bool:
 	)
 	_free_node(auto)
 	return ok
+
+
+func _test_automation_bound_leader_and_portal_companions() -> bool:
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.data["target_character_id"] = &"hero_one"
+	if follow.bound_character_id() != &"hero_one":
+		return false
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.data["ally_character_id"] = &"hero_one"
+	if assist.bound_character_id() != &"hero_one":
+		return false
+	var present: Array = [&"hero_one", &"hero_two", &"hero_three", &"hero_four", &"hero_five"]
+	var bound := {
+		&"hero_two": &"hero_one",
+		&"hero_three": &"hero_two",
+		&"hero_four": &"hero_three",
+		&"hero_five": &"other",
+	}
+	var skip := {&"hero_four": true}
+	var pulled: Array[StringName] = AutomationSystemScr.collect_portal_companions(
+		&"hero_one", present, bound, skip
+	)
+	if pulled.size() != 2 or not pulled.has(&"hero_two") or not pulled.has(&"hero_three"):
+		return false
+	if pulled.has(&"hero_four") or pulled.has(&"hero_five") or pulled.has(&"hero_one"):
+		return false
+	var hop: Dictionary = WorldCatalogScr.next_portal_toward(&"millhaven", &"kingsroad")
+	if hop.get("portal_id", &"") != &"south_gate":
+		return false
+	var hop_far: Dictionary = WorldCatalogScr.next_portal_toward(&"millhaven", &"ashford")
+	if hop_far.get("portal_id", &"") != &"south_gate":
+		return false
+	return true
 
 
 func _test_automation_priority_order() -> bool:

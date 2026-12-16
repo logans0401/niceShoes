@@ -12,7 +12,7 @@ signal task_resumed(runner_id: StringName, task: Variant)
 signal status_logged(runner_id: StringName, message: String)
 signal queue_changed
 signal runner_queue_changed(runner_id: StringName)
-## Emitted once per tick while ASSIST_COMBAT is active. The shell fights beside the selected player
+## Emitted once per tick while ASSIST_COMBAT is active. The shell fights beside the assigned player
 ## and heals them when this runner knows a heal spell.
 signal assist_world_pulse(runner_id: StringName, task: Variant)
 
@@ -21,9 +21,9 @@ const STATUS_LOG_CAP: int = 48
 const _GROUP_PREFIX := "group:"
 
 enum TaskType {
-	## Stay near the controlled player. The world layer moves the body. Stays active until replaced or stopped.
+	## Stay near the player stored on the task. The world layer moves the body. Stays active until replaced or stopped.
 	FOLLOW_CHARACTER,
-	## Fight enemies engaged with the controlled player, and heal them when this character knows a heal spell.
+	## Fight enemies engaged with the player stored on the task, and heal them when this character knows a heal spell.
 	ASSIST_COMBAT,
 }
 
@@ -44,6 +44,19 @@ class AutomationTask:
 	func _init() -> void:
 		task_id = _id_seq
 		_id_seq += 1
+
+	## Player this command was aimed at. Follow reads `target_character_id`; Assist reads `ally_character_id`.
+	func bound_character_id() -> StringName:
+		var raw: Variant = &""
+		if type == TaskType.FOLLOW_CHARACTER:
+			raw = data.get("target_character_id", &"")
+		elif type == TaskType.ASSIST_COMBAT:
+			raw = data.get("ally_character_id", &"")
+		else:
+			return &""
+		if raw is StringName:
+			return raw as StringName
+		return StringName(str(raw))
 
 
 class _QueueState:
@@ -446,13 +459,13 @@ func _advance_task(st: _QueueState, task: AutomationTask, _delta: float) -> bool
 		TaskType.FOLLOW_CHARACTER:
 			if task.data.get("announce_follow", true):
 				task.data["announce_follow"] = false
-				_log(st, "Following the selected player")
+				_log(st, "Following %s" % _bound_leader_label(task))
 			## World layer moves the body. The command stays active until it is replaced or stopped.
 			return false
 		TaskType.ASSIST_COMBAT:
 			if task.data.get("announce_assist", true):
 				task.data["announce_assist"] = false
-				_log(st, "Assisting the selected player")
+				_log(st, "Assisting %s" % _bound_leader_label(task))
 			assist_world_pulse.emit(st.runner_id, task)
 			return false
 		_:
@@ -461,6 +474,46 @@ func _advance_task(st: _QueueState, task: AutomationTask, _delta: float) -> bool
 
 
 ## --- Simulation helpers for tests ---
+
+
+static func _as_string_name(raw: Variant) -> StringName:
+	if raw is StringName:
+		return raw as StringName
+	if raw == null:
+		return &""
+	return StringName(str(raw))
+
+
+func _bound_leader_label(task: AutomationTask) -> String:
+	var who := String(task.bound_character_id())
+	if who.is_empty():
+		return "their assigned player"
+	return who
+
+
+## Characters on `present_ids` whose follow/assist target is traveling with `traveler_id`, including chains.
+## `skip_ids` (the player-controlled body) are left behind so manual control is not pulled through a gate.
+static func collect_portal_companions(
+	traveler_id: StringName, present_ids: Array, bound_by_id: Dictionary, skip_ids: Dictionary
+) -> Array[StringName]:
+	var traveling: Dictionary = {traveler_id: true}
+	var changed := true
+	while changed:
+		changed = false
+		for raw in present_ids:
+			var cid := _as_string_name(raw)
+			if cid == &"" or traveling.has(cid) or skip_ids.has(cid):
+				continue
+			var leader := _as_string_name(bound_by_id.get(cid, &""))
+			if leader != &"" and traveling.has(leader):
+				traveling[cid] = true
+				changed = true
+	var out: Array[StringName] = []
+	for raw2 in present_ids:
+		var cid2 := _as_string_name(raw2)
+		if cid2 != traveler_id and traveling.has(cid2):
+			out.append(cid2)
+	return out
 
 
 func simulation_reset_runner(runner_id: StringName) -> void:
