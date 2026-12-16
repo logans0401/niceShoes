@@ -18,6 +18,7 @@ const GroundScr := preload("res://systems/ground_items_system.gd")
 const CorpseScr := preload("res://systems/corpse_loot_system.gd")
 const LootScr := preload("res://systems/loot_system.gd")
 const LootTableConfigScr := preload("res://data/loot_table_config.gd")
+const QuestSystemScr := preload("res://systems/quest_system.gd")
 const StatsSystemScr := preload("res://systems/stats_system.gd")
 const CombatSystemScr := preload("res://systems/combat_system.gd")
 const CombatBalanceScr := preload("res://data/combat_balance_config.gd")
@@ -99,6 +100,9 @@ func _run_all() -> int:
 		return 1
 	if not _test_quest_log_text_wraps():
 		push_error("test_harness: quest log text wrap failed")
+		return 1
+	if not _test_deliver_supplies_item():
+		push_error("test_harness: deliver supplies item failed")
 		return 1
 	if not _test_automation_priority_order():
 		push_error("test_harness: automation priority failed")
@@ -657,6 +661,112 @@ func _test_quest_log_text_wraps() -> bool:
 	)
 	shell.free()
 	return ok
+
+
+func _test_deliver_supplies_item() -> bool:
+	var quest: Node = QuestSystemScr.new()
+	var offer: Dictionary = quest.call("talk_npc", &"bram") as Dictionary
+	if int(quest.call("get_state", &"deliver_supplies")) != QuestSystemScr.QuestState.ACTIVE:
+		_free_node(quest)
+		return false
+	if bool(quest.call("can_turn_in", &"deliver_supplies")):
+		_free_node(quest)
+		return false
+	var grants: Array = offer.get("grant_items", []) as Array
+	if grants.size() != 1 or typeof(grants[0]) != TYPE_DICTIONARY:
+		_free_node(quest)
+		return false
+	var grant: Dictionary = grants[0] as Dictionary
+	if (
+		StringName(grant.get("item_id", &"")) != &"bram_supplies"
+		or int(grant.get("quantity", 0)) != 1
+	):
+		_free_node(quest)
+		return false
+	var early: Dictionary = quest.call("talk_npc", &"halden") as Dictionary
+	if StringName(early.get("ready_turn_in", &"")) != &"":
+		_free_node(quest)
+		return false
+	if bool(quest.call("can_turn_in", &"deliver_supplies")):
+		_free_node(quest)
+		return false
+	var consume: Dictionary = early.get("consume_item", {}) as Dictionary
+	if (
+		StringName(consume.get("item_id", &"")) != &"bram_supplies"
+		or StringName(consume.get("quest_id", &"")) != &"deliver_supplies"
+	):
+		_free_node(quest)
+		return false
+	if int(quest.call("get_state", &"deliver_supplies")) != QuestSystemScr.QuestState.ACTIVE:
+		_free_node(quest)
+		return false
+
+	var cat: Node = CatScr.new()
+	cat.call("ensure_items")
+	if cat.call("get_definition", &"bram_supplies") == null:
+		_free_node(quest)
+		_free_node(cat)
+		return false
+	var reg: Node = CharacterRegistryScr.new()
+	reg.call("configure", _balance())
+	var cd: Resource = CharacterDataScr.new()
+	cd.character_id = "supply_runner"
+	cd.user_name = "Porter"
+	cd.call("ensure_defaults")
+	if int(reg.call("register_character", cd)) != OK:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		return false
+	var inv: Node = InventoryScr.new()
+	inv.call("configure", cat, reg, PRELOAD_INVENTORY_BALANCE)
+	if int(inv.call("try_add_item", &"supply_runner", &"bram_supplies", 1)) != 0:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if int(inv.call("count_item", &"supply_runner", &"bram_supplies")) != 1:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if not bool(inv.call("try_remove_item", &"supply_runner", &"bram_supplies", 1)):
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if int(inv.call("count_item", &"supply_runner", &"bram_supplies")) != 0:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if bool(inv.call("try_remove_item", &"supply_runner", &"bram_supplies", 1)):
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	quest.call("mark_delivery_handed_in", &"deliver_supplies")
+	if not bool(quest.call("can_turn_in", &"deliver_supplies")):
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	var rewards: Dictionary = quest.call("turn_in", &"deliver_supplies") as Dictionary
+	var done := (
+		int(quest.call("get_state", &"deliver_supplies")) == QuestSystemScr.QuestState.COMPLETED
+		and int(rewards.get("xp", 0)) > 0
+	)
+	_free_node(quest)
+	_free_node(cat)
+	_free_node(reg)
+	_free_node(inv)
+	return done
 
 
 func _load_world_map_scene() -> PackedScene:

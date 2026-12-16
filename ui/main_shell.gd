@@ -3186,6 +3186,8 @@ func _talk_to_npc_node(npc: Node2D) -> bool:
 		result = _quest.call("talk_npc", npc_id) as Dictionary
 	for line in result.get("lines", []) as Array:
 		_append_command_feed("[talk] %s" % str(line), _focus_character_id)
+	_apply_quest_item_grants(result.get("grant_items", []))
+	_try_consume_quest_delivery(result.get("consume_item", {}))
 	var turn_id: StringName = result.get("ready_turn_in", &"") as StringName
 	if turn_id != &"":
 		_grant_quest_turn_in(turn_id)
@@ -3231,6 +3233,69 @@ func _grant_quest_turn_in(quest_id: StringName) -> void:
 	_rebuild_quest_panel()
 	_refresh_party_cards()
 	_refresh_hud_vitals()
+
+
+func _apply_quest_item_grants(grants: Variant) -> void:
+	if typeof(grants) != TYPE_ARRAY or (grants as Array).is_empty() or _inventory == null:
+		return
+	if _focus_character_id == &"":
+		_append_command_feed("[quest] Control a character to receive the supplies.")
+		return
+	for raw in grants as Array:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = raw as Dictionary
+		var item_id := StringName(str(d.get("item_id", "")))
+		var qty: int = maxi(1, int(d.get("quantity", 1)))
+		if item_id == &"":
+			continue
+		var have := 0
+		if _inventory.has_method("count_item"):
+			have = int(_inventory.call("count_item", _focus_character_id, item_id))
+		var missing: int = qty - have
+		if missing <= 0:
+			continue
+		var left: int = int(_inventory.try_add_item(_focus_character_id, item_id, missing))
+		var got: int = missing - left
+		var label := _item_display_name(item_id)
+		if got > 0:
+			_append_command_feed("[quest] Received %s x%d." % [label, got], _focus_character_id)
+		if left > 0:
+			_append_command_feed("[quest] No room for %s." % label, _focus_character_id)
+
+
+func _try_consume_quest_delivery(spec: Variant) -> void:
+	if typeof(spec) != TYPE_DICTIONARY or (spec as Dictionary).is_empty():
+		return
+	var d: Dictionary = spec as Dictionary
+	var quest_id := StringName(str(d.get("quest_id", "")))
+	var item_id := StringName(str(d.get("item_id", "")))
+	var qty: int = maxi(1, int(d.get("quantity", 1)))
+	if quest_id == &"" or item_id == &"" or _quest == null or _inventory == null:
+		return
+	var label := _item_display_name(item_id)
+	if _focus_character_id == &"":
+		_append_command_feed("[quest] Control a character carrying %s to turn this in." % label)
+		return
+	var removed := false
+	if _inventory.has_method("try_remove_item"):
+		removed = bool(_inventory.call("try_remove_item", _focus_character_id, item_id, qty))
+	if not removed:
+		_append_command_feed("[quest] Sister Halden still needs %s." % label, _focus_character_id)
+		return
+	if _quest.has_method("mark_delivery_handed_in"):
+		_quest.call("mark_delivery_handed_in", quest_id)
+	_append_command_feed("[quest] Handed over %s." % label, _focus_character_id)
+	if _quest.has_method("can_turn_in") and bool(_quest.call("can_turn_in", quest_id)):
+		_grant_quest_turn_in(quest_id)
+
+
+func _item_display_name(item_id: StringName) -> String:
+	var desc: Dictionary = _static_item_description(item_id)
+	var label := str(desc.get("display_name", ""))
+	if label.is_empty():
+		return String(item_id)
+	return label
 
 
 func _setup_hud_placeholders() -> void:

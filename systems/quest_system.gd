@@ -21,6 +21,8 @@ const QUEST_CATALOG: Dictionary = {
 		"description": "Carry Bram's supplies to Sister Halden in Ashford.",
 		"giver": &"bram",
 		"delivery_npc": &"halden",
+		"delivery_item_id": &"bram_supplies",
+		"delivery_quantity": 1,
 		"rewards": {"xp": 36, "items": [{"item_id": &"leather_cap", "quantity": 1}]},
 	},
 	&"map_the_causeway":
@@ -151,6 +153,14 @@ func can_turn_in(quest_id: StringName) -> bool:
 	return _is_objective_ready(quest_id)
 
 
+func mark_delivery_handed_in(quest_id: StringName) -> void:
+	if get_state(quest_id) != QuestState.ACTIVE:
+		return
+	if _delivery_payload(quest_id).is_empty():
+		return
+	_set_flag(quest_id, "delivered", true)
+
+
 func get_rewards(quest_id: StringName) -> Dictionary:
 	var e: Variant = QUEST_CATALOG.get(quest_id)
 	if e == null:
@@ -214,6 +224,8 @@ func talk_npc(npc_id: StringName) -> Dictionary:
 	var activated: StringName = &""
 	var ready_turn_in: StringName = &""
 	var opened_merchant: bool = false
+	var grant_items: Array = []
+	var consume_item: Dictionary = {}
 
 	match npc_id:
 		&"mara":
@@ -227,10 +239,12 @@ func talk_npc(npc_id: StringName) -> Dictionary:
 			activated = StringName(bram_result.get("activated", &""))
 			ready_turn_in = StringName(bram_result.get("ready_turn_in", &""))
 			opened_merchant = bool(bram_result.get("opened_merchant", false))
+			grant_items = bram_result.get("grant_items", []) as Array
 		&"halden":
 			var halden_result: Dictionary = _talk_halden()
 			lines = halden_result.get("lines", PackedStringArray()) as PackedStringArray
 			ready_turn_in = StringName(halden_result.get("ready_turn_in", &""))
+			consume_item = halden_result.get("consume_item", {}) as Dictionary
 		&"venn":
 			var venn_result: Dictionary = _talk_venn()
 			lines = venn_result.get("lines", PackedStringArray()) as PackedStringArray
@@ -244,6 +258,8 @@ func talk_npc(npc_id: StringName) -> Dictionary:
 		"activated": activated,
 		"ready_turn_in": ready_turn_in,
 		"opened_merchant": opened_merchant,
+		"grant_items": grant_items,
+		"consume_item": consume_item,
 	}
 
 
@@ -322,6 +338,7 @@ func _talk_bram() -> Dictionary:
 			"activated": activated,
 			"ready_turn_in": ready_turn_in,
 			"opened_merchant": opened_merchant,
+			"grant_items": _delivery_grant_items(&"deliver_supplies"),
 		}
 
 	if is_offerable(&"deliver_supplies"):
@@ -335,6 +352,7 @@ func _talk_bram() -> Dictionary:
 			"activated": activated,
 			"ready_turn_in": ready_turn_in,
 			"opened_merchant": opened_merchant,
+			"grant_items": _delivery_grant_items(&"deliver_supplies"),
 		}
 
 	if get_state(&"deliver_supplies") == QuestState.COMPLETED:
@@ -355,16 +373,18 @@ func _talk_halden() -> Dictionary:
 
 	if get_state(&"deliver_supplies") == QuestState.ACTIVE:
 		var rt: Dictionary = _runtime.get(&"deliver_supplies", {}) as Dictionary
-		if not bool(rt.get("delivered", false)):
-			_set_flag(&"deliver_supplies", "delivered", true)
-			lines.append(
-				"Bless you — these will keep the sick through the week. I'll note the delivery."
-			)
-		else:
+		var delivered := bool(rt.get("delivered", false))
+		if delivered:
 			lines.append("The supplies are logged. Claim your reward when ready.")
-		if can_turn_in(&"deliver_supplies"):
-			ready_turn_in = &"deliver_supplies"
-		return {"lines": lines, "ready_turn_in": ready_turn_in}
+			if can_turn_in(&"deliver_supplies"):
+				ready_turn_in = &"deliver_supplies"
+		else:
+			lines.append("Set Bram's supplies down and I'll take them.")
+		return {
+			"lines": lines,
+			"ready_turn_in": ready_turn_in,
+			"consume_item": {} if delivered else _delivery_payload(&"deliver_supplies"),
+		}
 
 	if get_state(&"deliver_supplies") == QuestState.COMPLETED:
 		lines.append("Ashford remembers kindness. Rest if you need it.")
@@ -409,6 +429,33 @@ func _talk_venn() -> Dictionary:
 	return {"lines": lines, "activated": activated, "ready_turn_in": ready_turn_in}
 
 
+func _delivery_payload(quest_id: StringName) -> Dictionary:
+	var entry: Variant = QUEST_CATALOG.get(quest_id)
+	if typeof(entry) != TYPE_DICTIONARY:
+		return {}
+	var src: Dictionary = entry as Dictionary
+	var item_id := StringName(str(src.get("delivery_item_id", "")))
+	if item_id == &"":
+		return {}
+	return {
+		"quest_id": quest_id,
+		"item_id": item_id,
+		"quantity": maxi(1, int(src.get("delivery_quantity", 1))),
+	}
+
+
+func _delivery_grant_items(quest_id: StringName) -> Array:
+	if get_state(quest_id) == QuestState.COMPLETED:
+		return []
+	var rt: Dictionary = _runtime.get(quest_id, {}) as Dictionary
+	if bool(rt.get("delivered", false)):
+		return []
+	var payload: Dictionary = _delivery_payload(quest_id)
+	if payload.is_empty():
+		return []
+	return [payload]
+
+
 func _default_runtime(quest_id: StringName) -> Dictionary:
 	match quest_id:
 		&"secure_the_gate":
@@ -448,8 +495,8 @@ func _format_progress(quest_id: StringName) -> String:
 			return "Bandits %d/%d" % [have, need]
 		&"deliver_supplies":
 			if bool(rt.get("delivered", false)):
-				return "Supplies delivered 1/1 — ready to turn in."
-			return "Supplies delivered 0/1"
+				return "Bram's Supplies 1/1 — ready to turn in."
+			return "Bram's Supplies 0/1"
 		&"map_the_causeway":
 			if bool(rt.get("mapped", false)):
 				return "Causeway surveyed 1/1 — report to Venn."
