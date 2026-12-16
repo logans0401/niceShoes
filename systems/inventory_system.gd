@@ -94,6 +94,53 @@ func try_add_item(character_id: StringName, item_id: StringName, amount: int) ->
 	return left
 
 
+func count_item(character_id: StringName, item_id: StringName) -> int:
+	var n := 0
+	for cell in _ensure_bag(character_id):
+		if cell == null or typeof(cell) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = cell as Dictionary
+		if _cell_item_id(d) != item_id:
+			continue
+		n += int(d.get("quantity", 1))
+	return n
+
+
+## Removes `amount` of `item_id` only when the bag holds at least that many.
+func try_remove_item(character_id: StringName, item_id: StringName, amount: int = 1) -> bool:
+	if (
+		amount <= 0
+		or item_id == &""
+		or _registry == null
+		or _registry.get_character(character_id) == null
+	):
+		return false
+	if count_item(character_id, item_id) < amount:
+		return false
+	var bag: Array = _ensure_bag(character_id)
+	var left := amount
+	for i in range(bag.size()):
+		var cell: Variant = bag[i]
+		if cell == null or typeof(cell) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = cell as Dictionary
+		if _cell_item_id(d) != item_id:
+			continue
+		var q: int = int(d.get("quantity", 1))
+		var take: int = mini(q, left)
+		if q <= take:
+			bag[i] = null
+		else:
+			d["quantity"] = q - take
+			bag[i] = d
+		left -= take
+		if left <= 0:
+			break
+	_recalc_burden(character_id)
+	inventory_changed.emit(character_id)
+	return true
+
+
 func try_take_single(character_id: StringName, bag_index: int) -> Dictionary:
 	var bag: Array = _ensure_bag(character_id)
 	if bag_index < 0 or bag_index >= bag.size():
@@ -102,7 +149,6 @@ func try_take_single(character_id: StringName, bag_index: int) -> Dictionary:
 	if cell == null:
 		return {}
 	var c: Dictionary = cell as Dictionary
-	var id: StringName = _cell_item_id(c)
 	var q: int = int(c.get("quantity", 0))
 	var taken: Dictionary = c.duplicate(true)
 	taken["quantity"] = 1

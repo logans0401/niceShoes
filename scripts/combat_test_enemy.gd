@@ -1,6 +1,7 @@
 extends CharacterBody2D
 class_name CombatTestEnemy
 ## Placeholder enemy for combat testing. Hostile AI strikes on its own cadence once provoked.
+## Drawn by a child WorldFigure (procedural lantern ink: bandit / lurker / warden).
 
 const _EnemyStatBuilder := preload("res://systems/enemy_stat_builder.gd")
 
@@ -44,8 +45,10 @@ var _landed_hit_from: Dictionary = {}
 var _aggressed_against: Dictionary = {}
 var _attack_cd: float = 0.0
 var _is_dead: bool = false
+## Visual role for WorldFigure kinds. Empty uses bandit silhouette.
+var _role: String = ""
 
-@onready var _glyph: Polygon2D = $Glyph
+@onready var _figure: WorldFigure = $Figure
 
 
 func _ready() -> void:
@@ -55,7 +58,8 @@ func _ready() -> void:
 	current_stamina = max_stamina
 	current_mana = max_mana
 	loot_tier = clampi(int(ceil(float(maxi(1, level)) / 5.0)), 1, 20)
-	_refresh_glyph()
+	_apply_role_figure()
+	_refresh_figure()
 
 
 func generate_stats_at_spawn() -> void:
@@ -154,8 +158,7 @@ func take_damage(amount: float, attacker_id: StringName = &"") -> bool:
 	if amount <= 0.0:
 		return true
 	current_health = maxf(0.0, current_health - amount)
-	_flash_glyph()
-	_refresh_glyph()
+	_flash_figure()
 	if current_health <= 0.0:
 		_mark_dead()
 		queue_free()
@@ -212,16 +215,45 @@ func tick_hostile_combat(delta: float, shell: Node) -> void:
 		return
 
 
-func _flash_glyph() -> void:
-	if _glyph == null:
+## Restyles the figure for bandit, lurker, or warden. Other roles leave the current look alone.
+func apply_role(role: String) -> void:
+	var next := role.strip_edges().to_lower()
+	if next != "bandit" and next != "lurker" and next != "warden":
 		return
-	var t := create_tween()
-	_glyph.modulate = Color(1.5, 1.5, 1.5, 1.0)
-	t.tween_property(_glyph, "modulate", Color.WHITE, 0.12)
+	_role = next
+	_apply_role_figure()
+	_refresh_figure()
 
 
-func _refresh_glyph() -> void:
-	if _glyph == null:
+## Quest / kill-hook helper. Returns bandit, lurker, warden, or "".
+func get_enemy_role() -> String:
+	return _role
+
+
+func _apply_role_figure() -> void:
+	if _figure == null:
 		return
+	var kind := _role
+	if kind == "":
+		kind = "bandit"
+	_figure.set_kind(kind)
+
+
+func _health_modulate() -> Color:
 	var t: float = clampf(current_health / maxf(1.0, max_health), 0.0, 1.0)
-	_glyph.color = Color(0.35 + 0.4 * t, 0.12, 0.15 + 0.25 * t, 1.0)
+	var shade := 0.45 + 0.55 * t
+	return Color(shade, shade, shade, 1.0)
+
+
+func _flash_figure() -> void:
+	if _figure == null:
+		return
+	var tw := create_tween()
+	_figure.modulate = Color(1.5, 1.5, 1.5, 1.0)
+	tw.tween_property(_figure, "modulate", _health_modulate(), 0.12)
+
+
+func _refresh_figure() -> void:
+	if _figure == null:
+		return
+	_figure.modulate = _health_modulate()

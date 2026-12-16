@@ -18,10 +18,12 @@ const GroundScr := preload("res://systems/ground_items_system.gd")
 const CorpseScr := preload("res://systems/corpse_loot_system.gd")
 const LootScr := preload("res://systems/loot_system.gd")
 const LootTableConfigScr := preload("res://data/loot_table_config.gd")
+const QuestSystemScr := preload("res://systems/quest_system.gd")
 const StatsSystemScr := preload("res://systems/stats_system.gd")
 const CombatSystemScr := preload("res://systems/combat_system.gd")
 const CombatBalanceScr := preload("res://data/combat_balance_config.gd")
 const AutomationSystemScr := preload("res://systems/automation_system.gd")
+const WorldCatalogScr := preload("res://data/world_catalog.gd")
 const GameConstantsScr := preload("res://scripts/game_constants.gd")
 const CharacterSchemaScr := preload("res://scripts/character_schema.gd")
 const MagicRulesScr := preload("res://scripts/magic_rules.gd")
@@ -83,6 +85,24 @@ func _run_all() -> int:
 		return 1
 	if not _test_automation():
 		push_error("test_harness: automation failed")
+		return 1
+	if not _test_automation_bound_leader_and_portal_companions():
+		push_error("test_harness: automation binding / portal companions failed")
+		return 1
+	if not _test_overview_camera_on_millhaven_spawn():
+		push_error("test_harness: overview camera spawn failed")
+		return 1
+	if not _test_overview_yields_to_actor_camera():
+		push_error("test_harness: overview camera yielded to actor failed")
+		return 1
+	if not _test_main_shell_script_loads():
+		push_error("test_harness: main shell script failed to load")
+		return 1
+	if not _test_quest_log_text_wraps():
+		push_error("test_harness: quest log text wrap failed")
+		return 1
+	if not _test_deliver_supplies_item():
+		push_error("test_harness: deliver supplies item failed")
 		return 1
 	if not _test_automation_priority_order():
 		push_error("test_harness: automation priority failed")
@@ -211,12 +231,13 @@ func _test_stats() -> bool:
 
 
 func _test_combat_melee_resolve() -> bool:
+	## Fixed weapon damage (min==max) so skill mitigation is deterministic — no randi_range flake.
 	var combat: Node = CombatSystemScr.new()
 	var attacker: Dictionary = {"skill_modifiers": {"melee_combat": 37.0}}
 	var soft_def: Dictionary = {"skill_modifiers": {"melee_defense": 10.0}}
 	var tough_def: Dictionary = {"skill_modifiers": {"melee_defense": 35.0}}
 	var hit: Dictionary = combat.resolve_melee_hit(
-		attacker, soft_def, DamageTypesScr.Id.SLASHING, 1, 3, 1.0
+		attacker, soft_def, DamageTypesScr.Id.SLASHING, 2, 2, 1.0
 	)
 	if not bool(hit.get("hit", false)):
 		_free_node(combat)
@@ -226,7 +247,7 @@ func _test_combat_melee_resolve() -> bool:
 		_free_node(combat)
 		return false
 	var reduced: Dictionary = combat.resolve_melee_hit(
-		attacker, tough_def, DamageTypesScr.Id.SLASHING, 1, 3, 1.0
+		attacker, tough_def, DamageTypesScr.Id.SLASHING, 2, 2, 1.0
 	)
 	if not bool(reduced.get("hit", false)):
 		_free_node(combat)
@@ -238,8 +259,8 @@ func _test_combat_melee_resolve() -> bool:
 		attacker,
 		{"skill_modifiers": {"melee_defense": 80.0}},
 		DamageTypesScr.Id.SLASHING,
-		1,
-		3,
+		2,
+		2,
 		1.0
 	)
 	if not bool(floor_dmg.get("hit", false)) or float(floor_dmg.get("damage", 0.0)) > 1.5:
@@ -546,38 +567,285 @@ func _test_item_magic_spell_pool() -> bool:
 
 func _test_automation() -> bool:
 	var auto = AutomationSystemScr.new()
-	var idle = AutomationSystemScr.AutomationTask.new()
-	idle.type = AutomationSystemScr.TaskType.IDLE
-	idle.label = "unit_idle"
-	auto.enqueue(idle)
-	auto.tick(0.016)
-	var ok: bool = auto.get_active_task() == null
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.label = "follow"
+	auto.enqueue(follow)
+	for _i in range(4):
+		auto.tick(0.016)
+	var active: Variant = auto.get_active_task()
+	if active == null or not active is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	if at.type != AutomationSystemScr.TaskType.FOLLOW_CHARACTER:
+		_free_node(auto)
+		return false
+	var retired_runner := &"retired"
+	var retired = AutomationSystemScr.AutomationTask.new()
+	retired.type = 99
+	retired.label = "retired_catalog"
+	auto.enqueue_for(retired_runner, retired)
+	auto.tick_all(0.016)
+	var ok: bool = (
+		auto.get_active_task_for(retired_runner) == null
+		and not auto.get_previous_tasks_for(retired_runner).is_empty()
+	)
 	_free_node(auto)
 	return ok
+
+
+func _test_automation_bound_leader_and_portal_companions() -> bool:
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.data["target_character_id"] = &"hero_one"
+	if follow.bound_character_id() != &"hero_one":
+		return false
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.data["ally_character_id"] = &"hero_one"
+	if assist.bound_character_id() != &"hero_one":
+		return false
+	var present: Array = [&"hero_one", &"hero_two", &"hero_three", &"hero_four", &"hero_five"]
+	var bound := {
+		&"hero_two": &"hero_one",
+		&"hero_three": &"hero_two",
+		&"hero_four": &"hero_three",
+		&"hero_five": &"other",
+	}
+	var skip := {&"hero_four": true}
+	var pulled: Array[StringName] = AutomationSystemScr.collect_portal_companions(
+		&"hero_one", present, bound, skip
+	)
+	if pulled.size() != 2 or not pulled.has(&"hero_two") or not pulled.has(&"hero_three"):
+		return false
+	if pulled.has(&"hero_four") or pulled.has(&"hero_five") or pulled.has(&"hero_one"):
+		return false
+	var hop: Dictionary = WorldCatalogScr.next_portal_toward(&"millhaven", &"kingsroad")
+	if hop.get("portal_id", &"") != &"south_gate":
+		return false
+	var hop_far: Dictionary = WorldCatalogScr.next_portal_toward(&"millhaven", &"ashford")
+	if hop_far.get("portal_id", &"") != &"south_gate":
+		return false
+	return true
+
+
+func _test_main_shell_script_loads() -> bool:
+	## A missing function is a parse error: the shell never attaches, so the world
+	## stays blank and party login/creation never runs.
+	var scr: Script = load("res://ui/main_shell.gd") as Script
+	return scr != null
+
+
+func _test_quest_log_text_wraps() -> bool:
+	## ItemList clipped titles on both edges. The log must wrap inside Panel D.
+	var packed: PackedScene = load("res://ui/main_shell.tscn") as PackedScene
+	if packed == null:
+		return false
+	var shell: Node = packed.instantiate()
+	var hint: Label = shell.find_child("QuestHint", true, false) as Label
+	var desc: RichTextLabel = shell.get_node_or_null("%QuestDescription") as RichTextLabel
+	var rows: Node = shell.get_node_or_null("%QuestPlaceholderList")
+	var scroll: ScrollContainer = (
+		shell.find_child("QuestListScroll", true, false) as ScrollContainer
+	)
+	var ok := (
+		hint != null
+		and hint.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART
+		and desc != null
+		and desc.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART
+		and not desc.fit_content
+		and rows is VBoxContainer
+		and scroll != null
+		and scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED
+	)
+	shell.free()
+	return ok
+
+
+func _test_deliver_supplies_item() -> bool:
+	var quest: Node = QuestSystemScr.new()
+	var offer: Dictionary = quest.call("talk_npc", &"bram") as Dictionary
+	if int(quest.call("get_state", &"deliver_supplies")) != QuestSystemScr.QuestState.ACTIVE:
+		_free_node(quest)
+		return false
+	if bool(quest.call("can_turn_in", &"deliver_supplies")):
+		_free_node(quest)
+		return false
+	var grants: Array = offer.get("grant_items", []) as Array
+	if grants.size() != 1 or typeof(grants[0]) != TYPE_DICTIONARY:
+		_free_node(quest)
+		return false
+	var grant: Dictionary = grants[0] as Dictionary
+	if (
+		StringName(grant.get("item_id", &"")) != &"bram_supplies"
+		or int(grant.get("quantity", 0)) != 1
+	):
+		_free_node(quest)
+		return false
+	var early: Dictionary = quest.call("talk_npc", &"halden") as Dictionary
+	if StringName(early.get("ready_turn_in", &"")) != &"":
+		_free_node(quest)
+		return false
+	if bool(quest.call("can_turn_in", &"deliver_supplies")):
+		_free_node(quest)
+		return false
+	var consume: Dictionary = early.get("consume_item", {}) as Dictionary
+	if (
+		StringName(consume.get("item_id", &"")) != &"bram_supplies"
+		or StringName(consume.get("quest_id", &"")) != &"deliver_supplies"
+	):
+		_free_node(quest)
+		return false
+	if int(quest.call("get_state", &"deliver_supplies")) != QuestSystemScr.QuestState.ACTIVE:
+		_free_node(quest)
+		return false
+
+	var cat: Node = CatScr.new()
+	cat.call("ensure_items")
+	if cat.call("get_definition", &"bram_supplies") == null:
+		_free_node(quest)
+		_free_node(cat)
+		return false
+	var reg: Node = CharacterRegistryScr.new()
+	reg.call("configure", _balance())
+	var cd: Resource = CharacterDataScr.new()
+	cd.character_id = "supply_runner"
+	cd.user_name = "Porter"
+	cd.call("ensure_defaults")
+	if int(reg.call("register_character", cd)) != OK:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		return false
+	var inv: Node = InventoryScr.new()
+	inv.call("configure", cat, reg, PRELOAD_INVENTORY_BALANCE)
+	if int(inv.call("try_add_item", &"supply_runner", &"bram_supplies", 1)) != 0:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if int(inv.call("count_item", &"supply_runner", &"bram_supplies")) != 1:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if not bool(inv.call("try_remove_item", &"supply_runner", &"bram_supplies", 1)):
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if int(inv.call("count_item", &"supply_runner", &"bram_supplies")) != 0:
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	if bool(inv.call("try_remove_item", &"supply_runner", &"bram_supplies", 1)):
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	quest.call("mark_delivery_handed_in", &"deliver_supplies")
+	if not bool(quest.call("can_turn_in", &"deliver_supplies")):
+		_free_node(quest)
+		_free_node(cat)
+		_free_node(reg)
+		_free_node(inv)
+		return false
+	var rewards: Dictionary = quest.call("turn_in", &"deliver_supplies") as Dictionary
+	var done := (
+		int(quest.call("get_state", &"deliver_supplies")) == QuestSystemScr.QuestState.COMPLETED
+		and int(rewards.get("xp", 0)) > 0
+	)
+	_free_node(quest)
+	_free_node(cat)
+	_free_node(reg)
+	_free_node(inv)
+	return done
+
+
+func _load_world_map_scene() -> PackedScene:
+	return load("res://maps/world_map.tscn") as PackedScene
+
+
+func _test_overview_camera_on_millhaven_spawn() -> bool:
+	var packed: PackedScene = _load_world_map_scene()
+	if packed == null:
+		return false
+	var map: Node = packed.instantiate()
+	root.add_child(map)
+	map.call("configure", &"millhaven")
+	var cam: Camera2D = map.get_node_or_null("OverviewCamera") as Camera2D
+	var spawn: Vector2 = WorldCatalogScr.default_spawn_position(&"millhaven")
+	var ok := cam != null and cam.enabled and cam.position.distance_to(spawn) < 0.5
+	map.free()
+	return ok
+
+
+func _test_overview_yields_to_actor_camera() -> bool:
+	## Portal loads call the overview camera again. It must not retake the view
+	## once the arriving character's camera is enabled.
+	var packed: PackedScene = _load_world_map_scene()
+	var actor_packed: PackedScene = load("res://maps/world_actor.tscn") as PackedScene
+	if packed == null or actor_packed == null:
+		return false
+	var map: Node = packed.instantiate()
+	root.add_child(map)
+	map.call("configure", &"millhaven")
+	var actor: Node = actor_packed.instantiate()
+	var actors: Node = map.get_node_or_null("Actors")
+	if actors == null:
+		map.free()
+		return false
+	actors.add_child(actor)
+	var cam: Camera2D = actor.get_node_or_null("Camera2D") as Camera2D
+	if cam == null:
+		map.free()
+		return false
+	cam.enabled = true
+	var yielded: bool = bool(map.call("_has_enabled_actor_camera"))
+	var claimed: bool = bool(map.call("_make_overview_current"))
+	cam.enabled = false
+	var released: bool = not bool(map.call("_has_enabled_actor_camera"))
+	actor.free()
+	map.free()
+	return yielded and released and not claimed
 
 
 func _test_automation_priority_order() -> bool:
 	var auto = AutomationSystemScr.new()
 	var rid := &"prio_unit"
-	var w = AutomationSystemScr.AutomationTask.new()
-	w.type = AutomationSystemScr.TaskType.WAIT
-	w.priority = 1
-	w.data["sim_ticks"] = 1
-	w.label = "wait"
-	var h = AutomationSystemScr.AutomationTask.new()
-	h.type = AutomationSystemScr.TaskType.HUNT
-	h.priority = 10
-	h.data["sim_only"] = true
-	h.data["sim_ticks"] = 1
-	h.label = "hunt"
-	auto.enqueue_for(rid, w)
-	auto.enqueue_for(rid, h)
-	for _i in range(16):
-		auto.tick_all(0.01)
-	var prev: Array = auto.get_previous_tasks_for(rid)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.priority = 1
+	follow.label = "follow"
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.priority = 10
+	assist.label = "assist"
+	auto.enqueue_for(rid, follow)
+	auto.enqueue_for(rid, assist)
+	auto.tick_all(0.01)
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	var queued: Array = auto.get_queue_snapshot_for(rid)
+	if queued.size() != 1 or not queued[0] is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var queued_task: AutomationSystemScr.AutomationTask = (
+		queued[0] as AutomationSystemScr.AutomationTask
+	)
 	var ok: bool = (
-		prev.size() == 2
-		and int((prev[0] as Dictionary).get("type")) == AutomationSystemScr.TaskType.HUNT
+		at.type == AutomationSystemScr.TaskType.ASSIST_COMBAT
+		and queued_task.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
 	)
 	_free_node(auto)
 	return ok
@@ -586,12 +854,11 @@ func _test_automation_priority_order() -> bool:
 func _test_automation_interrupt_resume() -> bool:
 	var auto = AutomationSystemScr.new()
 	var rid := &"irq_unit"
-	var w = AutomationSystemScr.AutomationTask.new()
-	w.type = AutomationSystemScr.TaskType.WAIT
-	w.interruptible = true
-	w.data["sim_ticks"] = 5
-	w.label = "long_wait"
-	auto.enqueue_for(rid, w)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.interruptible = true
+	follow.label = "follow"
+	auto.enqueue_for(rid, follow)
 	auto.tick_all(0.01)
 	if auto.get_active_task_for(rid) == null:
 		_free_node(auto)
@@ -605,15 +872,18 @@ func _test_automation_interrupt_resume() -> bool:
 	if not auto.resume_suspended(rid):
 		_free_node(auto)
 		return false
-	for _i in range(32):
-		auto.tick_all(0.01)
-	if auto.get_active_task_for(rid) != null:
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
 		_free_node(auto)
 		return false
-	var prev: Array = auto.get_previous_tasks_for(rid)
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	for _i in range(8):
+		auto.tick_all(0.01)
+	var still: Variant = auto.get_active_task_for(rid)
 	var ok: bool = (
-		not prev.is_empty()
-		and str((prev[prev.size() - 1] as Dictionary).get("label")) == "long_wait"
+		at.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+		and still != null
+		and (still as AutomationSystemScr.AutomationTask).label == "follow"
 	)
 	_free_node(auto)
 	return ok
@@ -623,73 +893,79 @@ func _test_automation_queue_preemption_resume() -> bool:
 	var auto = AutomationSystemScr.new()
 	auto.queue_preempts_lower_priority_active = true
 	var rid := &"preempt_u"
-	var wait = AutomationSystemScr.AutomationTask.new()
-	wait.type = AutomationSystemScr.TaskType.WAIT
-	wait.priority = 1
-	wait.interruptible = true
-	wait.data["sim_ticks"] = 99
-	wait.label = "long_wait"
-	var hunt = AutomationSystemScr.AutomationTask.new()
-	hunt.type = AutomationSystemScr.TaskType.HUNT
-	hunt.priority = 10
-	hunt.interruptible = true
-	hunt.data["sim_only"] = true
-	hunt.data["sim_ticks"] = 1
-	hunt.label = "hunt_prio"
-	auto.enqueue_for(rid, wait)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.priority = 1
+	follow.interruptible = true
+	follow.label = "follow"
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.priority = 10
+	assist.interruptible = true
+	assist.label = "assist"
+	auto.enqueue_for(rid, follow)
 	auto.tick_all(0.01)
 	if auto.get_active_task_for(rid) == null:
 		_free_node(auto)
 		return false
-	auto.enqueue_for(rid, hunt)
+	auto.enqueue_for(rid, assist)
 	auto.tick_all(0.01)
-	var a2: Variant = auto.get_active_task_for(rid)
-	if a2 == null or not a2 is AutomationSystemScr.AutomationTask:
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
 		_free_node(auto)
 		return false
-	var at2: AutomationSystemScr.AutomationTask = a2 as AutomationSystemScr.AutomationTask
-	if at2.type != AutomationSystemScr.TaskType.HUNT:
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	if at.type != AutomationSystemScr.TaskType.ASSIST_COMBAT:
 		_free_node(auto)
 		return false
-	for _i in range(64):
-		auto.tick_all(0.01)
-	var a3: Variant = auto.get_active_task_for(rid)
-	if a3 == null or not a3 is AutomationSystemScr.AutomationTask:
+	if not auto.resume_suspended(rid):
 		_free_node(auto)
 		return false
-	var at3: AutomationSystemScr.AutomationTask = a3 as AutomationSystemScr.AutomationTask
-	var ok2: bool = at3.type == AutomationSystemScr.TaskType.WAIT
+	var resumed: Variant = auto.get_active_task_for(rid)
+	if resumed == null or not resumed is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at2: AutomationSystemScr.AutomationTask = resumed as AutomationSystemScr.AutomationTask
+	var ok: bool = at2.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
 	_free_node(auto)
-	return ok2
+	return ok
 
 
 func _test_automation_enqueue_interruptible_high_priority_resume() -> bool:
 	var auto = AutomationSystemScr.new()
 	var rid := &"ehq_u"
-	var f = AutomationSystemScr.AutomationTask.new()
-	f.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
-	f.interruptible = true
-	f.label = "follow"
-	var sup = AutomationSystemScr.AutomationTask.new()
-	sup.type = AutomationSystemScr.TaskType.SUPPORT_ALLY
-	sup.interruptible = true
-	sup.label = "burst"
-	sup.data["ally_id"] = "ally"
-	sup.data["sim_ticks"] = 1
-	auto.enqueue_for(rid, f)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.interruptible = true
+	follow.label = "follow"
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.interruptible = true
+	assist.label = "assist"
+	auto.enqueue_for(rid, follow)
 	auto.tick_all(0.01)
 	if auto.get_active_task_for(rid) == null:
 		_free_node(auto)
 		return false
-	auto.enqueue_interruptible_high_priority(rid, sup)
-	for _j in range(80):
-		auto.tick_all(0.01)
-	var a: Variant = auto.get_active_task_for(rid)
-	if a == null or not a is AutomationSystemScr.AutomationTask:
+	auto.enqueue_interruptible_high_priority(rid, assist)
+	auto.tick_all(0.01)
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
 		_free_node(auto)
 		return false
-	var at: AutomationSystemScr.AutomationTask = a as AutomationSystemScr.AutomationTask
-	var ok: bool = at.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	if at.type != AutomationSystemScr.TaskType.ASSIST_COMBAT:
+		_free_node(auto)
+		return false
+	if not auto.resume_suspended(rid):
+		_free_node(auto)
+		return false
+	var resumed: Variant = auto.get_active_task_for(rid)
+	if resumed == null or not resumed is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at2: AutomationSystemScr.AutomationTask = resumed as AutomationSystemScr.AutomationTask
+	var ok: bool = at2.label == "follow"
 	_free_node(auto)
 	return ok
 
@@ -697,36 +973,29 @@ func _test_automation_enqueue_interruptible_high_priority_resume() -> bool:
 func _test_automation_four_character_simulation() -> bool:
 	var auto = AutomationSystemScr.new()
 	var types := [
-		AutomationSystemScr.TaskType.HUNT,
-		AutomationSystemScr.TaskType.SEARCH_LOOT,
-		AutomationSystemScr.TaskType.COMPLETE_QUEST,
-		AutomationSystemScr.TaskType.SELL_EXCESS_LOOT,
+		AutomationSystemScr.TaskType.FOLLOW_CHARACTER,
+		AutomationSystemScr.TaskType.ASSIST_COMBAT,
+		AutomationSystemScr.TaskType.FOLLOW_CHARACTER,
+		AutomationSystemScr.TaskType.ASSIST_COMBAT,
 	]
-	var labels := ["hunt", "loot", "quest", "sell"]
+	var labels := ["follow", "assist", "follow", "assist"]
 	for i in range(4):
 		var rid := StringName("sim_char_%d" % i)
 		var t = AutomationSystemScr.AutomationTask.new()
 		t.type = types[i]
 		t.label = labels[i]
-		t.data["sim_ticks"] = 2
-		if t.type == AutomationSystemScr.TaskType.HUNT:
-			t.data["sim_only"] = true
-		if t.type == AutomationSystemScr.TaskType.SEARCH_LOOT:
-			t.data["loot_filter"] = {"item_id": &"scrap"}
-		if t.type == AutomationSystemScr.TaskType.COMPLETE_QUEST:
-			t.data["quest_id"] = "demo_quest"
-		if t.type == AutomationSystemScr.TaskType.SELL_EXCESS_LOOT:
-			t.data["merchant_id"] = "default_merchant"
 		auto.enqueue_for(rid, t)
-	for _i in range(48):
+	for _i in range(8):
 		auto.tick_all(0.01)
 	var ok: bool = true
 	for i in range(4):
 		var rid := StringName("sim_char_%d" % i)
-		if auto.get_active_task_for(rid) != null:
+		var active: Variant = auto.get_active_task_for(rid)
+		if active == null or not active is AutomationSystemScr.AutomationTask:
 			ok = false
 			break
-		if auto.get_previous_tasks_for(rid).is_empty():
+		var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+		if at.type != types[i]:
 			ok = false
 			break
 	_free_node(auto)
@@ -743,10 +1012,8 @@ func _test_automation_four_runners_simultaneous() -> bool:
 	]
 	for rid in rids:
 		var t = AutomationSystemScr.AutomationTask.new()
-		t.type = AutomationSystemScr.TaskType.NAVIGATE_MAP
-		t.data["sim_ticks"] = 3
-		t.data["map_id"] = "map_test"
-		t.label = "nav"
+		t.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+		t.label = "follow"
 		auto.enqueue_for(rid, t)
 	auto.tick_all(0.001)
 	var active_count: int = 0
@@ -756,11 +1023,16 @@ func _test_automation_four_runners_simultaneous() -> bool:
 	if active_count != 4:
 		_free_node(auto)
 		return false
-	for _i in range(64):
+	for _i in range(8):
 		auto.tick_all(0.01)
 	var ok: bool = true
 	for rid in rids:
-		if auto.get_active_task_for(rid) != null:
+		var active: Variant = auto.get_active_task_for(rid)
+		if active == null or not active is AutomationSystemScr.AutomationTask:
+			ok = false
+			break
+		var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+		if at.type != AutomationSystemScr.TaskType.FOLLOW_CHARACTER:
 			ok = false
 			break
 	_free_node(auto)

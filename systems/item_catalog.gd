@@ -70,6 +70,18 @@ func _register_bootstrap_items() -> void:
 	scrap.sell_price = 1
 	register_item(scrap)
 
+	var supplies: Resource = _ItemDef.new()
+	supplies.item_id = "bram_supplies"
+	supplies.display_name = "Bram's Supplies"
+	supplies.category = "junk"
+	supplies.item_type = "junk"
+	supplies.weight = 2.0
+	supplies.max_stack = 5
+	supplies.equip_slot = ""
+	supplies.buy_price = 0
+	supplies.sell_price = 0
+	register_item(supplies)
+
 	var sword: Resource = _ItemDef.new()
 	sword.item_id = "iron_sword"
 	sword.display_name = "Iron Sword"

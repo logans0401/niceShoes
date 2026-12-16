@@ -11,9 +11,6 @@ const _COMMAND_FEED_MAX_LINES := 80
 const _MELEE_RANGE_PX := 56.0
 const _AUTO_GROUP_PREFIX := "group:"
 const _OPTION_POPUP_MIN_HEIGHT_PX := 100
-const _AutomationQueueRowScr: Script = preload("res://ui/automation_queue_row.gd")
-const _AutomationQueueTaskLabelScr: Script = preload("res://ui/automation_queue_task_label.gd")
-const AutomationSupportProfileListScr := preload("res://data/automation_support_profile_list.gd")
 const _MISSILE_RANGE_PX := 190.0
 const _SPELL_CAST_RANGE_PX := 200.0
 const _NO_TARGET_RETRY_MS := 1000
@@ -25,8 +22,10 @@ const _SEL_CTX_ATTACK_CAST := 5
 const _SEL_CTX_MEDITATE := 6
 const _SEL_CTX_LOOT := 7
 const _SEL_CTX_TRADE := 8
+const _SEL_CTX_TALK := 9
 const _DEFAULT_MERCHANT_ID := &"default_merchant"
-
+const _NPC_TALK_RANGE_PX := 96.0
+const _WORLD_PICK_RADIUS_PX := 56.0
 @onready var _world_viewport: SubViewport = %WorldViewport
 @onready var _world_viewport_container: SubViewportContainer = %WorldViewportContainer
 @onready var _hud_health: ProgressBar = %HudHealth
@@ -50,17 +49,17 @@ const _DEFAULT_MERCHANT_ID := &"default_merchant"
 @onready var _d_quest_host: Control = %PanelDQuestHost
 @onready var _d_automation_host: Control = %PanelDAutomationHost
 @onready var _automation_status: Label = %AutomationStatus
-@onready var _automation_runner_select: OptionButton = %AutomationRunnerSelect
-@onready var _automation_active: RichTextLabel = %AutomationActive
-@onready var _automation_queue_host: VBoxContainer = %AutomationQueueHost
-@onready var _automation_previous: ItemList = %AutomationPrevious
-@onready var _automation_status_log: ItemList = %AutomationStatusLog
-@onready var _btn_interrupt: Button = %BtnInterrupt
-@onready var _btn_resume: Button = %BtnResume
+@onready var _btn_follow: Button = %BtnFollow
+@onready var _btn_assist: Button = %BtnAssist
+@onready var _btn_stop_automation: Button = %BtnStop
 @onready var _command_feed: RichTextLabel = %CommandFeed
+@onready var _world_command_overlay: RichTextLabel = %WorldCommandOverlay
+@onready var _world_combat_overlay: RichTextLabel = %WorldCombatOverlay
+@onready var _world_command_panel: PanelContainer = %WorldCommandPanel
+@onready var _world_combat_panel: PanelContainer = %WorldCombatPanel
 @onready var _combat_feed: RichTextLabel = %CombatFeed
 @onready var _cards_hbox: HBoxContainer = %CharacterCardsHBox
-@onready var _quest_list: ItemList = %QuestPlaceholderList
+@onready var _quest_list: VBoxContainer = %QuestPlaceholderList
 @onready var _quest_description: RichTextLabel = %QuestDescription
 @onready var _btn_quest_abandon: Button = %BtnQuestAbandon
 @onready var _btn_log_in: Button = %BtnLogIn
@@ -82,6 +81,7 @@ const _DEFAULT_MERCHANT_ID := &"default_merchant"
 @onready var _bc_btn_attack: AttackCooldownButton = %BtnBCAttack
 @onready var _bc_btn_loot: Button = %BtnBCLoot
 @onready var _bc_btn_trade: Button = %BtnBCTrade
+@onready var _bc_btn_talk: Button = %BtnBCTalk
 @onready var _bc_btn_inspect: Button = %BtnBCInspect
 @onready var _btn_bd_spell_book: Button = %BtnBDSpellBook
 @onready var _lbl_bd_selected: Label = %LblBDSelectedSpell
@@ -113,31 +113,35 @@ var _passive_mana_elapsed: Dictionary = {}
 ## Must fit shell Button styleboxes (content margins + font); same for enabled and disabled so row height never jumps.
 const _PROGRESSION_ROW_MIN_HEIGHT_PX := 42
 const _PROGRESSION_RAISE_BTN_MIN_HEIGHT_PX := 32
+var _quest_row_group: ButtonGroup = ButtonGroup.new()
+var _selected_quest_id: StringName = &""
 var _tab_button_group: ButtonGroup = ButtonGroup.new()
 var _tab_index: int = 0
-const _AUTOMATION_PANEL_REVISION: int = 8
+const _AUTOMATION_PANEL_REVISION: int = 12
 var _automation_tab_built_revision: int = 0
-var _opt_follow_target: OptionButton = null
-var _opt_automation_task: OptionButton = null
-var _chk_automation_queue_hold: CheckBox = null
-var _chk_automation_queue_preemption: CheckBox = null
-var _lbl_automation_context: Label = null
-var _automation_follow_block: Control = null
-var _opt_automation_preset: OptionButton = null
-var _btn_automation_preset_apply: Button = null
 
 ## Duplicated from the shell theme so OptionButton popups can override internal ScrollContainer without affecting layout height.
 var _option_popup_theme: Theme
 var _quest: QuestSystem
 var _merchant: MerchantSystem = null
 var _trade: TradeSystem = null
-var _support_profile_list: AutomationSupportProfileList = null
-## Optional runtime-added profiles from Apply preset (supporter / ally pairs).
-var _support_profiles_runtime: Array = []
-var _support_cool_downs_ms: Dictionary = {}
+var _map_transition: MapTransitionSystem = null
 var _combat: CombatSystem = null
 var _actors_root: Node2D = null
-## character_id -> CharacterBody2D (world presence)
+var _world_map_node: Node = null
+var _current_map_id: StringName = WorldCatalog.START_MAP_ID
+var _portal_travel_lock: bool = false
+## Ignore portal triggers briefly after arrival so spawn-inside-hitbox does not bounce.
+var _portal_arrive_immunity_sec: float = 0.0
+const _PORTAL_ARRIVE_IMMUNITY_SEC := 0.55
+const _PORTAL_ARRIVAL_CLEARANCE_PX := 96.0
+const _PORTAL_COMPANION_STEP_PX := 36.0
+const _FOLLOW_CHASE_SPEED := 170.0
+## character_id -> map_id (independent presence; only travelers change maps).
+var _character_map_by_id: Dictionary = {}
+## character_id -> Vector2 last pose on that character's map.
+var _character_pos_by_id: Dictionary = {}
+## character_id -> CharacterBody2D (world presence on the viewed map only)
 var _world_actor_by_id: Dictionary = {}
 var _corpse_node_by_id: Dictionary = {}
 var _merchant_node_by_id: Dictionary = {}
@@ -188,6 +192,7 @@ var _spell_book_dialog: AcceptDialog = null
 
 func _ready() -> void:
 	_apply_shell_theme()
+	_style_world_feed_overlays()
 	_mount_world()
 	_setup_hud_placeholders()
 	_setup_tab_buttons()
@@ -197,8 +202,8 @@ func _ready() -> void:
 	_connect_automation_panel_widgets()
 	_connect_character_bar_widgets()
 	_apply_tab_index(0, false)
-	_refresh_automation_status()
-	_hud_zone.text = "Zone: placeholder"
+	_refresh_automation_context_label()
+	_refresh_zone_label()
 	if _world_viewport_container != null:
 		_world_viewport_container.gui_input.connect(_on_world_viewport_container_gui_input)
 	if _bb_btn_equip != null:
@@ -211,6 +216,8 @@ func _ready() -> void:
 		_bc_btn_loot.pressed.connect(_on_bc_loot_pressed)
 	if _bc_btn_trade != null:
 		_bc_btn_trade.pressed.connect(_on_bc_trade_pressed)
+	if _bc_btn_talk != null:
+		_bc_btn_talk.pressed.connect(_on_bc_talk_pressed)
 	if _bc_btn_inspect != null:
 		_bc_btn_inspect.pressed.connect(_on_bc_inspect_pressed)
 	if _btn_bd_spell_book != null:
@@ -221,6 +228,23 @@ func _ready() -> void:
 	_refresh_selection_portrait()
 
 
+func _style_world_feed_overlays() -> void:
+	## Semi-opaque ink panels so Command/Combat stay readable over the map.
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.05, 0.04, 0.72)
+	sb.border_color = Color(0.22, 0.16, 0.10, 0.85)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(4)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	if _world_command_panel != null:
+		_world_command_panel.add_theme_stylebox_override("panel", sb)
+	if _world_combat_panel != null:
+		_world_combat_panel.add_theme_stylebox_override("panel", sb.duplicate() as StyleBoxFlat)
+
+
 func _process(_delta: float) -> void:
 	## Creation dialog: sample HSlider.value every idle frame (value_changed can fail to drive model).
 	_tick_creation_sliders_to_alloc_if_open()
@@ -228,12 +252,9 @@ func _process(_delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	if _automation != null:
-		_sync_automation_external_predicates()
-		_tick_automation_vendor_commerce()
-		_tick_automation_corpse_loot()
-		_tick_automation_support_evaluation()
 		_automation.tick(delta)
 	_apply_follow_movement(delta)
+	_tick_portal_proximity_travel(delta)
 	_sync_trade_positions_from_world()
 	_tick_player_spell_cast(delta)
 	_tick_ui_directed_attack(delta)
@@ -245,6 +266,38 @@ func _physics_process(delta: float) -> void:
 	_refresh_hud_vitals()
 	_refresh_selection_vitals_ui()
 	_tick_selection_inspect_refresh()
+
+
+func _tick_portal_proximity_travel(delta: float) -> void:
+	## Backup if Area2D misses a party body in the SubViewport.
+	if _portal_arrive_immunity_sec > 0.0:
+		_portal_arrive_immunity_sec = maxf(0.0, _portal_arrive_immunity_sec - delta)
+		return
+	if _portal_travel_lock or _world_viewport == null:
+		return
+	var reach2: float = 40.0 * 40.0
+	for cid in _world_actor_by_id.keys():
+		var body: Node2D = _world_actor_by_id[cid] as Node2D
+		if body == null:
+			continue
+		for portal in get_tree().get_nodes_in_group(&"world_portals"):
+			if not (portal is Node2D):
+				continue
+			var p2d: Node2D = portal as Node2D
+			if not _world_viewport.is_ancestor_of(p2d):
+				continue
+			if body.global_position.distance_squared_to(p2d.global_position) > reach2:
+				continue
+			var to_map: StringName = p2d.get_meta("to_map", &"") as StringName
+			var arrival: StringName = p2d.get_meta("arrival_portal", &"") as StringName
+			var portal_id: StringName = p2d.get_meta("portal_id", &"") as StringName
+			if to_map == &"" or to_map == _character_map_of(cid):
+				continue
+			if _blocks_solo_portal_travel(cid):
+				continue
+			_portal_travel_lock = true
+			call_deferred(&"_travel_character_to_map", cid, to_map, arrival, portal_id)
+			return
 
 
 func _option_button_clear_all(ob: OptionButton) -> void:
@@ -319,11 +372,13 @@ func _ensure_focus_in_active_roster() -> void:
 	if found:
 		_refresh_feed_labels()
 		return
+	_stash_visible_character_poses()
 	_focus_character_id = ids[0]
 	if _inventory_panel != null and _inventory_panel.has_method("switch_character"):
 		_inventory_panel.switch_character(_focus_character_id)
-	_sync_runner_dropdown_to_id(_focus_character_id)
+	_bind_automation_runner_to_focus()
 	_rebuild_progression_panels()
+	_ensure_view_map_for_focus()
 	_refresh_feed_labels()
 
 
@@ -473,12 +528,6 @@ func _apply_shell_theme() -> void:
 	if _group_selector != null:
 		_group_selector.get_popup().theme = _option_popup_theme
 		_wire_option_button_popup(_group_selector)
-	if _automation_runner_select != null:
-		_automation_runner_select.get_popup().theme = _option_popup_theme
-		_wire_option_button_popup(_automation_runner_select)
-	if _opt_follow_target != null:
-		_opt_follow_target.get_popup().theme = _option_popup_theme
-		_wire_option_button_popup(_opt_follow_target)
 	_hud_health.add_theme_stylebox_override("fill", fill_hp)
 	_hud_stamina.add_theme_stylebox_override("fill", fill_st)
 	_hud_mana.add_theme_stylebox_override("fill", fill_mn)
@@ -555,7 +604,6 @@ func _apply_tab_index(idx: int, _emit_feed: bool) -> void:
 			_panel_d_context_title.text = "—"
 	if idx == 4:
 		_ensure_automation_tab_controls()
-		_refresh_follow_target_options()
 	if idx == 3:
 		_rebuild_quest_panel()
 
@@ -579,8 +627,13 @@ func _spawn_party_cards() -> void:
 
 
 func _connect_quest_panel_widgets() -> void:
-	_quest_list.item_selected.connect(_on_quest_list_item_selected)
 	_btn_quest_abandon.pressed.connect(_on_quest_abandon_pressed)
+	_quest_row_group.allow_unpress = false
+	if _quest_description != null:
+		_quest_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_quest_description.fit_content = false
+		_quest_description.scroll_active = true
+		_quest_description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 
 func bind_quest_system(system: QuestSystem) -> void:
@@ -594,7 +647,7 @@ func bind_quest_system(system: QuestSystem) -> void:
 
 func bind_merchant_system(merchant: MerchantSystem) -> void:
 	_merchant = merchant
-	_spawn_default_merchant_marker()
+	_register_map_merchants()
 
 
 func bind_trade_system(trade: TradeSystem) -> void:
@@ -602,20 +655,25 @@ func bind_trade_system(trade: TradeSystem) -> void:
 	_sync_trade_positions_from_world()
 
 
+func bind_map_transition_system(system: MapTransitionSystem) -> void:
+	_map_transition = system
+
+
 func _on_quest_state_changed(_qid: StringName, _st: int) -> void:
 	_rebuild_quest_panel()
 
 
 func _rebuild_quest_panel() -> void:
-	var prev_id: StringName = &""
-	var sel: PackedInt32Array = _quest_list.get_selected_items()
-	if not sel.is_empty():
-		var meta: Variant = _quest_list.get_item_metadata(int(sel[0]))
-		if meta is StringName:
-			prev_id = meta
-	_quest_list.clear()
-	_quest_description.clear()
-	_btn_quest_abandon.disabled = true
+	if _quest_list == null:
+		return
+	var prev_id: StringName = _selected_quest_id
+	for child in _quest_list.get_children():
+		_quest_list.remove_child(child)
+		child.free()
+	if _quest_description != null:
+		_quest_description.clear()
+	if _btn_quest_abandon != null:
+		_btn_quest_abandon.disabled = true
 	if _quest == null:
 		return
 	var rows: Array = _quest.get_journal_rows_ordered()
@@ -634,39 +692,42 @@ func _rebuild_quest_panel() -> void:
 				prefix = "[Failed] "
 			_:
 				prefix = ""
-		var line: int = _quest_list.add_item(prefix + title)
-		_quest_list.set_item_metadata(line, qid)
-	if prev_id != &"":
-		for i in range(_quest_list.item_count):
-			if _quest_list.get_item_metadata(i) == prev_id:
-				_quest_list.select(i)
-				_on_quest_list_item_selected(i)
-				break
+		var btn := Button.new()
+		btn.text = prefix + title
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		btn.clip_text = false
+		btn.toggle_mode = true
+		btn.button_group = _quest_row_group
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.toggled.connect(_on_quest_row_toggled.bind(qid))
+		_quest_list.add_child(btn)
+		if qid == prev_id:
+			btn.set_pressed_no_signal(true)
+			_show_quest_detail(qid)
 
 
-func _on_quest_list_item_selected(index: int) -> void:
-	if _quest == null:
+func _on_quest_row_toggled(pressed_on: bool, qid: StringName) -> void:
+	if not pressed_on:
 		return
-	var qid_var: Variant = _quest_list.get_item_metadata(index)
-	if qid_var == null:
+	_selected_quest_id = qid
+	_show_quest_detail(qid)
+
+
+func _show_quest_detail(qid: StringName) -> void:
+	if _quest == null or _quest_description == null:
 		return
-	var qid: StringName = qid_var as StringName
 	_quest_description.clear()
-	_quest_description.add_text(_quest.get_quest_description(qid))
+	_quest_description.append_text(_quest.get_quest_description(qid))
 	var st: int = _quest.get_state(qid)
-	_btn_quest_abandon.disabled = (st != QuestSystem.QuestState.ACTIVE)
+	if _btn_quest_abandon != null:
+		_btn_quest_abandon.disabled = (st != QuestSystem.QuestState.ACTIVE)
 
 
 func _on_quest_abandon_pressed() -> void:
-	if _quest == null:
+	if _quest == null or _selected_quest_id == &"":
 		return
-	var sel: PackedInt32Array = _quest_list.get_selected_items()
-	if sel.is_empty():
-		return
-	var qid_var: Variant = _quest_list.get_item_metadata(int(sel[0]))
-	if qid_var == null:
-		return
-	_quest.abandon(qid_var as StringName)
+	_quest.abandon(_selected_quest_id)
 
 
 func _connect_group_controls() -> void:
@@ -678,11 +739,9 @@ func _connect_group_controls() -> void:
 
 
 func _connect_automation_panel_widgets() -> void:
-	_automation_runner_select.item_selected.connect(_on_automation_runner_selected)
-	if _automation_queue_host.has_signal("reorder_requested"):
-		_automation_queue_host.reorder_requested.connect(_on_automation_queue_reorder)
-	_btn_interrupt.pressed.connect(_on_automation_interrupt_pressed)
-	_btn_resume.pressed.connect(_on_automation_resume_pressed)
+	_btn_follow.pressed.connect(_on_automation_follow_pressed)
+	_btn_assist.pressed.connect(_on_automation_assist_pressed)
+	_btn_stop_automation.pressed.connect(_on_automation_clear_queue_pressed)
 
 
 func _connect_character_bar_widgets() -> void:
@@ -806,8 +865,7 @@ func _on_new_group_pressed() -> void:
 	else:
 		gid = StringName(str(gid_variant))
 	_refresh_group_selector()
-	_populate_runner_options()
-	_refresh_follow_target_options()
+	_bind_automation_runner_to_focus()
 	_refresh_party_cards()
 	_append_command_feed(
 		(
@@ -824,11 +882,16 @@ func _on_log_in_pressed() -> void:
 	if data == null or bool(data.is_logged_in):
 		return
 	_group_system.try_set_character_logged_in(_focus_character_id, true)
+	## Always enter at Millhaven spawn — never at the currently viewed map.
+	_character_map_by_id[_focus_character_id] = WorldCatalog.START_MAP_ID
+	_character_pos_by_id[_focus_character_id] = WorldCatalog.default_spawn_position(
+		WorldCatalog.START_MAP_ID
+	)
 	_refresh_party_cards()
-	_sync_world_actors()
+	_ensure_view_map_for_focus()
 	_refresh_login_button_states()
 	_refresh_panel_b_auxiliary()
-	_append_command_feed("[ui] %s entered the world." % data.user_name)
+	_append_command_feed("[ui] %s entered the world (Millhaven)." % data.user_name)
 
 
 func _on_log_out_pressed() -> void:
@@ -837,7 +900,10 @@ func _on_log_out_pressed() -> void:
 	var data: Resource = _registry.get_character(_focus_character_id)
 	if data == null or not bool(data.is_logged_in):
 		return
+	_stash_visible_character_poses()
 	_group_system.try_set_character_logged_in(_focus_character_id, false)
+	_character_map_by_id.erase(_focus_character_id)
+	_character_pos_by_id.erase(_focus_character_id)
 	_refresh_party_cards()
 	_sync_world_actors()
 	_refresh_login_button_states()
@@ -1253,9 +1319,8 @@ func _on_creation_confirmed() -> void:
 	_rebuild_progression_panels()
 	_refresh_hud_vitals()
 	_refresh_login_button_states()
-	_sync_runner_dropdown_to_id(_focus_character_id)
-	_populate_runner_options()
-	_refresh_follow_target_options()
+	_bind_automation_runner_to_focus()
+	_bind_automation_runner_to_focus()
 	_append_command_feed('[ui] Created "%s" — use Log in when ready to spawn them.' % n, new_id)
 
 
@@ -1314,7 +1379,7 @@ func bind_inventory_ui(
 		)
 	if not _boot_combat_hint_logged and _focus_character_id != &"":
 		_append_command_feed(
-			"[combat] Press E near a red square to melee (training dummies).",
+			"[world] Press E near an NPC to talk; E attacks when an enemy is the target.",
 			_focus_character_id,
 		)
 		_boot_combat_hint_logged = true
@@ -1338,8 +1403,45 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if k.physical_keycode != KEY_E:
 		return
-	if _try_melee_for_focus():
+	if _try_interact_or_attack_for_focus():
 		get_viewport().set_input_as_handled()
+
+
+func _try_interact_or_attack_for_focus() -> bool:
+	## Enemy selection / nearest hostile in range wins; otherwise talk to a nearby NPC.
+	if _selection_portrait_source == "world" and _selection_world_kind == "enemy":
+		return _try_melee_for_focus()
+	var focus_body: Node2D = _world_actor_by_id.get(_focus_character_id) as Node2D
+	if focus_body == null:
+		return _try_melee_for_focus()
+	var npc: Node2D = _find_nearest_npc(focus_body.global_position, _NPC_TALK_RANGE_PX)
+	var enemy: Node2D = _find_nearest_enemy(focus_body.global_position)
+	var enemy_in_range := false
+	if enemy != null:
+		enemy_in_range = (
+			focus_body.global_position.distance_to(enemy.global_position) <= _MELEE_RANGE_PX
+		)
+	if npc != null and not enemy_in_range:
+		return _talk_to_npc_node(npc)
+	if _selection_world_kind == "npc" and npc != null:
+		return _talk_to_npc_node(npc)
+	return _try_melee_for_focus()
+
+
+func _find_nearest_npc(from_global: Vector2, max_range: float = _NPC_TALK_RANGE_PX) -> Node2D:
+	var best: Node2D = null
+	var best_d2: float = max_range * max_range
+	for n in get_tree().get_nodes_in_group(&"world_npcs"):
+		if not (n is Node2D):
+			continue
+		var n2d: Node2D = n as Node2D
+		if _world_viewport != null and not _world_viewport.is_ancestor_of(n2d):
+			continue
+		var d2: float = from_global.distance_squared_to(n2d.global_position)
+		if d2 <= best_d2:
+			best_d2 = d2
+			best = n2d
+	return best
 
 
 func _find_nearest_enemy(from_global: Vector2) -> Node2D:
@@ -1366,31 +1468,6 @@ func _resolve_runner_to_character_id(runner_id: StringName) -> StringName:
 					return m
 		return &""
 	return runner_id
-
-
-func _inventory_satisfies_loot_filter(character_id: StringName, loot_filter: Dictionary) -> bool:
-	if _inventory == null or character_id == &"":
-		return false
-	var want_raw: Variant = loot_filter.get("item_id", null)
-	var want: StringName
-	if want_raw is StringName:
-		want = want_raw as StringName
-	elif want_raw != null:
-		want = StringName(str(want_raw))
-	else:
-		want = &""
-	if want == &"":
-		return false
-	var n_slots: int = int(_inventory.get_bag_slot_count())
-	for idx in range(n_slots):
-		var cell: Variant = _inventory.get_cell(character_id, idx)
-		if cell == null:
-			continue
-		var c: Dictionary = cell as Dictionary
-		var item_id: StringName = _cell_item_id(c)
-		if item_id == want:
-			return true
-	return false
 
 
 func _cell_item_id(cell: Dictionary) -> StringName:
@@ -1433,156 +1510,6 @@ func _static_item_description(item_id: StringName) -> Dictionary:
 		"modifiers": (def.modifiers as Dictionary).duplicate(true),
 		"value_modifiers": [],
 	}
-
-
-func _sync_automation_external_predicates() -> void:
-	if _automation == null:
-		return
-	for rid in _automation.list_runner_ids():
-		var cid := _resolve_runner_to_character_id(rid)
-		var scan: Array = []
-		var active_v: Variant = _automation.get_active_task_for(rid)
-		if active_v != null:
-			scan.append(active_v)
-		for qtv in _automation.get_queue_snapshot_for(rid):
-			scan.append(qtv)
-		for tv in scan:
-			if tv == null or not tv is AutomationSystem.AutomationTask:
-				continue
-			var at: AutomationSystem.AutomationTask = tv as AutomationSystem.AutomationTask
-			if not bool(at.data.get("use_external_completion", false)):
-				continue
-			match at.type:
-				AutomationSystem.TaskType.COMPLETE_QUEST:
-					if _quest != null:
-						var qid := StringName(str(at.data.get("quest_id", "")))
-						at.data["external_done"] = (
-							_quest.get_state(qid) == QuestSystem.QuestState.COMPLETED
-						)
-				AutomationSystem.TaskType.SEARCH_LOOT:
-					if cid != &"":
-						at.data["external_done"] = _inventory_satisfies_loot_filter(
-							cid,
-							at.data.get("loot_filter", {}) as Dictionary,
-						)
-				_:
-					pass
-
-
-func _try_automation_sell_one_slot(seller_id: StringName, merchant_id: StringName) -> bool:
-	if _inventory == null or _merchant == null:
-		return false
-	var slot_count: int = int(_inventory.get_bag_slot_count())
-	for idx in range(slot_count):
-		var cell: Variant = _inventory.get_cell(seller_id, idx)
-		if cell == null:
-			continue
-		var c: Dictionary = cell as Dictionary
-		var item_id: StringName = _cell_item_id(c)
-		if item_id == &"":
-			continue
-		if _merchant.sell_from_bag(seller_id, merchant_id, idx, 1) == OK:
-			return true
-	return false
-
-
-func _tick_automation_vendor_commerce() -> void:
-	if _automation == null or _merchant == null or _inventory == null:
-		return
-	for rid in _automation.list_runner_ids():
-		var cid := _resolve_runner_to_character_id(rid)
-		if cid == &"":
-			continue
-		var tv: Variant = _automation.get_active_task_for(rid)
-		if tv == null or not tv is AutomationSystem.AutomationTask:
-			continue
-		var task: AutomationSystem.AutomationTask = tv as AutomationSystem.AutomationTask
-		if (
-			task.type == AutomationSystem.TaskType.SELL_EXCESS_LOOT
-			and bool(task.data.get("merchant_pipeline", false))
-		):
-			task.data["use_external_completion"] = true
-			if bool(task.data.get("external_done", false)):
-				continue
-			var mid := StringName(str(task.data.get("merchant_id", "default_merchant")))
-			if _try_automation_sell_one_slot(cid, mid):
-				task.data["external_done"] = true
-		elif task.type == AutomationSystem.TaskType.INTERACT:
-			var buy_raw: String = str(task.data.get("merchant_buy_item_id", "")).strip_edges()
-			if buy_raw == "":
-				continue
-			task.data["use_external_completion"] = true
-			if bool(task.data.get("external_done", false)):
-				continue
-			var mid2 := StringName(str(task.data.get("merchant_id", "default_merchant")))
-			var qty: int = maxi(1, int(task.data.get("merchant_buy_qty", 1)))
-			var ierr: Error = _merchant.buy_item(cid, mid2, StringName(buy_raw), qty)
-			if ierr == OK:
-				task.data["external_done"] = true
-
-
-func _tick_automation_corpse_loot() -> void:
-	if _automation == null or _corpse == null:
-		return
-	for rid in _automation.list_runner_ids():
-		var cid := _resolve_runner_to_character_id(rid)
-		if cid == &"":
-			continue
-		var tv: Variant = _automation.get_active_task_for(rid)
-		if tv == null or not tv is AutomationSystem.AutomationTask:
-			continue
-		var task: AutomationSystem.AutomationTask = tv as AutomationSystem.AutomationTask
-		if task.type != AutomationSystem.TaskType.SEARCH_LOOT:
-			continue
-		var corpse_id: StringName = StringName(str(task.data.get("corpse_id", "")))
-		if corpse_id == &"":
-			var ids: PackedStringArray = _corpse.list_corpse_ids()
-			if ids.is_empty():
-				continue
-			corpse_id = StringName(ids[0])
-		var bag: Array = _corpse.get_corpse_bag(corpse_id)
-		for i in range(bag.size()):
-			if bag[i] == null:
-				continue
-			_sync_trade_positions_from_world()
-			var err: Error = _corpse.loot_bag_slot_to_character(cid, corpse_id, i)
-			if err == OK:
-				task.data["use_external_completion"] = true
-				task.data["external_done"] = true
-			break
-
-
-func _tick_automation_support_evaluation() -> void:
-	if _automation == null or _registry == null or _stats == null or _equipment == null:
-		return
-	var prof_list: Array = []
-	if _support_profile_list != null:
-		for p in _support_profile_list.profiles:
-			prof_list.append(p)
-	for p in _support_profiles_runtime:
-		prof_list.append(p)
-	if prof_list.is_empty():
-		return
-	(
-		AutomationSupportEvaluator
-		. tick(
-			_automation,
-			_registry,
-			_stats,
-			_equipment,
-			prof_list,
-			_support_cool_downs_ms,
-			Callable(self, "_resolve_runner_to_character_id"),
-		)
-	)
-
-
-func _first_active_quest_id_or_default() -> StringName:
-	if _quest != null:
-		for qid in QuestSystem.QUEST_CATALOG.keys():
-			if _quest.get_state(qid) == QuestSystem.QuestState.ACTIVE:
-				return qid
-	return &"demo_gate"
 
 
 func _enemy_engaged_with_party_actor(enemy: Node, ally_id: StringName) -> bool:
@@ -1714,54 +1641,91 @@ func _engagement_range_for_hunter(hunter_cid: StringName) -> float:
 	return r
 
 
-func _on_hunt_world_pulse(_runner_id: StringName, task: Variant) -> void:
-	if _combat == null or _registry == null or _stats == null or _equipment == null:
-		return
-	if task == null or not (task is AutomationSystem.AutomationTask):
-		return
-	var at: AutomationSystem.AutomationTask = task as AutomationSystem.AutomationTask
-	var cid: StringName = _resolve_runner_to_character_id(_runner_id)
-	if cid == &"":
-		return
-	var hunt_ctx: Dictionary = _attack_context_for(cid)
-	if hunt_ctx.get("mode", "none") in ["none", "casting_no_spell", "casting_support"]:
-		return
+func _known_heal_spell(character_id: StringName) -> StringName:
+	if _registry == null or character_id == &"":
+		return &""
+	var data: Resource = _registry.get_character(character_id)
+	if data == null or not data.has_method(&"knows_spell"):
+		return &""
+	if data.knows_spell(MagicRules.SPELL_HEAL):
+		return MagicRules.SPELL_HEAL
+	if data.knows_spell(MagicRules.SPELL_REJUVENATE):
+		return MagicRules.SPELL_REJUVENATE
+	return &""
+
+
+func _ally_hp_below_heal_threshold(ally_id: StringName) -> bool:
+	if _registry == null or _stats == null or _equipment == null or ally_id == &"":
+		return false
+	var data: Resource = _registry.get_character(ally_id)
+	if data == null:
+		return false
+	var eff: Dictionary = _stats.get_effective_stats(ally_id, data, _equipment)
+	var hp_max: float = maxf(float(eff.get("max_health", 1.0)), 1.0)
+	return float(data.current_health) / hp_max <= GameConstants.ASSIST_HEAL_HP_RATIO
+
+
+func _assist_should_close_for_heal(healer_id: StringName, ally_id: StringName) -> bool:
+	if _known_heal_spell(healer_id) == &"" or not _ally_hp_below_heal_threshold(ally_id):
+		return false
+	var healer: Node2D = _world_actor_by_id.get(healer_id) as Node2D
+	var ally: Node2D = _world_actor_by_id.get(ally_id) as Node2D
+	if healer == null or ally == null:
+		return false
+	return healer.global_position.distance_to(ally.global_position) > _SPELL_CAST_RANGE_PX
+
+
+func _try_assist_heal(
+	healer_id: StringName, ally_id: StringName, task: AutomationSystem.AutomationTask
+) -> bool:
+	var spell_id: StringName = _known_heal_spell(healer_id)
+	if spell_id == &"" or not _ally_hp_below_heal_threshold(ally_id):
+		return false
+	var healer: Node2D = _world_actor_by_id.get(healer_id) as Node2D
+	var ally: Node2D = _world_actor_by_id.get(ally_id) as Node2D
+	if healer == null or ally == null:
+		return false
+	if healer.global_position.distance_to(ally.global_position) > _SPELL_CAST_RANGE_PX:
+		return false
 	var now: int = Time.get_ticks_msec()
-	var last: int = int(at.data.get("hunt_last_strike_ms", 0))
-	if now - last < _attack_cooldown_ms(cid):
-		return
-	var lock_id: int = int(at.data.get("hunt_lock_instance_id", 0))
-	var outcome: Dictionary
-	if lock_id != 0:
-		var locked: Object = instance_from_id(lock_id)
-		if locked is Node2D and is_instance_valid(locked) and (locked as Node).is_inside_tree():
-			outcome = _perform_melee_against_node(cid, locked as Node2D, true, "[auto]")
-		else:
-			outcome = _perform_melee_exchange(cid, true, "[auto]")
-	else:
-		outcome = _perform_melee_exchange(cid, true, "[auto]")
+	var last: int = int(task.data.get("assist_last_heal_ms", 0))
+	if now - last < GameConstants.ASSIST_HEAL_COOLDOWN_MS:
+		return false
+	var tier: int = 1
+	var ctx: Dictionary = {
+		"spell_id": spell_id,
+		"spell_tier": tier,
+		"mana_cost": _spell_mana_cost_for(healer_id, spell_id, tier),
+	}
+	var outcome: Dictionary = _apply_pc_support_spell_on_party_actor(
+		healer_id, ally_id, ctx, true, "[assist]"
+	)
 	if bool(outcome.get("struck", false)):
-		at.data["hunt_last_strike_ms"] = now
-	if bool(outcome.get("killed", false)):
-		at.data["kills_achieved"] = int(at.data.get("kills_achieved", 0)) + 1
+		task.data["assist_last_heal_ms"] = now
+		return true
+	return false
 
 
 func _on_assist_world_pulse(_runner_id: StringName, task: Variant) -> void:
-	if _combat == null or _registry == null or _stats == null or _equipment == null:
+	if _registry == null or _stats == null or _equipment == null:
 		return
 	if task == null or not (task is AutomationSystem.AutomationTask):
 		return
 	var at: AutomationSystem.AutomationTask = task as AutomationSystem.AutomationTask
 	var cid: StringName = _resolve_runner_to_character_id(_runner_id)
-	if cid == &"":
+	var ally_id: StringName = at.bound_character_id()
+	if cid == &"" or ally_id == &"" or ally_id == cid:
+		return
+	if not _leader_body_on_current_map(ally_id):
+		return
+	if _try_assist_heal(cid, ally_id, at):
+		return
+	if _combat == null:
 		return
 	var assist_ctx: Dictionary = _attack_context_for(cid)
-	if assist_ctx.get("mode", "none") in ["none", "casting_no_spell", "casting_support"]:
+	var mode: String = str(assist_ctx.get("mode", "none"))
+	if mode not in ["melee", "missile", "casting"]:
 		return
-	var ally_var: Variant = at.data.get("ally_character_id", &"")
-	var ally_id: StringName = (
-		ally_var as StringName if ally_var is StringName else StringName(str(ally_var))
-	)
 	var prey: Node2D = _pick_assist_enemy_for_runner(cid, ally_id)
 	if prey == null:
 		return
@@ -2000,10 +1964,23 @@ func _apply_pc_hit_on_enemy_node(
 				xp_award = int(xpv)
 			_spawn_enemy_corpse(best as Node2D)
 		_award_kill_experience_split(xp_award, attacker_id, to_feed, feed_prefix)
+		_notify_quest_enemy_killed(best)
 	_refresh_hud_vitals()
 	_refresh_party_cards()
 	_touch_selection_combat_activity(attacker_id, &"", best)
 	return outcome
+
+
+func _notify_quest_enemy_killed(enemy: Node) -> void:
+	if _quest == null or enemy == null:
+		return
+	var role := ""
+	if enemy.has_method("get_enemy_role"):
+		role = str(enemy.call("get_enemy_role"))
+	elif enemy.has_meta("role"):
+		role = str(enemy.get_meta("role"))
+	if role != "" and _quest.has_method("notify_enemy_killed"):
+		_quest.notify_enemy_killed(role)
 
 
 func _attack_cooldown_ms(character_id: StringName) -> int:
@@ -2424,7 +2401,22 @@ func _spawn_corpse_marker(corpse_id: StringName, world_position: Vector2, label:
 	_corpse_node_by_id[corpse_id] = node
 
 
+func _register_map_merchants() -> void:
+	_merchant_node_by_id.clear()
+	if _world_viewport == null:
+		return
+	for mo in get_tree().get_nodes_in_group(&"world_merchants"):
+		if not (mo is Node2D):
+			continue
+		if not _world_viewport.is_ancestor_of(mo):
+			continue
+		var mid: StringName = mo.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+		_merchant_node_by_id[mid] = mo
+
+
 func _spawn_default_merchant_marker() -> void:
+	## Bram on Millhaven is the default merchant; only fall back if the map has none.
+	_register_map_merchants()
 	if _actors_root == null or _merchant == null:
 		return
 	if _merchant_node_by_id.has(_DEFAULT_MERCHANT_ID):
@@ -2435,12 +2427,14 @@ func _spawn_default_merchant_marker() -> void:
 	node.name = "Merchant_%s" % String(_DEFAULT_MERCHANT_ID)
 	node.set_meta("merchant_id", _DEFAULT_MERCHANT_ID)
 	node.set_meta("label", "Merchant")
+	node.set_meta("display_name", "Merchant")
+	node.set_meta("npc_id", &"bram")
 	node.global_position = Vector2(168.0, 0.0)
 	node.add_to_group(&"world_merchants")
-	var glyph := Polygon2D.new()
-	glyph.polygon = PackedVector2Array([Vector2(0, -16), Vector2(14, 8), Vector2(-14, 8)])
-	glyph.color = Color(0.95, 0.78, 0.24, 1.0)
-	node.add_child(glyph)
+	node.add_to_group(&"world_npcs")
+	var fig := WorldFigure.new()
+	fig.set_kind("merchant")
+	node.add_child(fig)
 	_actors_root.add_child(node)
 	_merchant_node_by_id[_DEFAULT_MERCHANT_ID] = node
 
@@ -2536,8 +2530,6 @@ func bind_automation_system(
 			_automation.runner_queue_changed.disconnect(_on_automation_runner_queue_changed)
 		if _automation.status_logged.is_connected(_on_automation_status_logged):
 			_automation.status_logged.disconnect(_on_automation_status_logged)
-		if _automation.hunt_world_pulse.is_connected(_on_hunt_world_pulse):
-			_automation.hunt_world_pulse.disconnect(_on_hunt_world_pulse)
 		if _automation.assist_world_pulse.is_connected(_on_assist_world_pulse):
 			_automation.assist_world_pulse.disconnect(_on_assist_world_pulse)
 	_automation = system
@@ -2554,16 +2546,9 @@ func bind_automation_system(
 		_automation.queue_changed.connect(_on_automation_queue_changed)
 		_automation.runner_queue_changed.connect(_on_automation_runner_queue_changed)
 		_automation.status_logged.connect(_on_automation_status_logged)
-		_automation.hunt_world_pulse.connect(_on_hunt_world_pulse)
 		_automation.assist_world_pulse.connect(_on_assist_world_pulse)
-	_support_profile_list = (
-		load("res://data/default_automation_support_profiles.tres") as AutomationSupportProfileList
-	)
-	if _support_profile_list == null:
-		_support_profile_list = AutomationSupportProfileListScr.new()
-	_sync_automation_preemption_checkbox()
 	_refresh_group_selector()
-	_populate_runner_options()
+	_bind_automation_runner_to_focus()
 	_on_automation_queue_changed()
 	_refresh_party_cards()
 	_sync_automation_to_panel_b_selection()
@@ -2571,28 +2556,16 @@ func bind_automation_system(
 	_sync_world_actors()
 
 
-func _sync_automation_preemption_checkbox() -> void:
-	if _chk_automation_queue_preemption == null or _automation == null:
-		return
-	_chk_automation_queue_preemption.set_block_signals(true)
-	_chk_automation_queue_preemption.button_pressed = (
-		_automation.queue_preempts_lower_priority_active
-	)
-	_chk_automation_queue_preemption.set_block_signals(false)
-
-
 func _on_group_roster_changed(_group_id: StringName) -> void:
 	_refresh_party_cards()
 	_sync_world_actors()
-	_populate_runner_options()
-	_refresh_follow_target_options()
+	_bind_automation_runner_to_focus()
 
 
 func _on_active_group_changed(_group_id: StringName) -> void:
 	_ensure_focus_in_active_roster()
 	_refresh_party_cards()
 	_sync_world_actors()
-	_refresh_follow_target_options()
 	_refresh_hud_vitals()
 	_refresh_login_button_states()
 	_apply_world_control_focus()
@@ -2642,13 +2615,27 @@ func _refresh_feed_labels() -> void:
 	if _command_feed == null or _combat_feed == null:
 		return
 	if _focus_character_id == &"":
-		_command_feed.text = ""
-		_combat_feed.text = ""
+		_set_command_feed_text("")
+		_set_combat_feed_text("")
 		return
 	var cmd_b: Dictionary = _feed_buffer_for(true, _focus_character_id)
 	var cbt_b: Dictionary = _feed_buffer_for(false, _focus_character_id)
-	_command_feed.text = _buffer_text(cmd_b)
-	_combat_feed.text = _buffer_text(cbt_b)
+	_set_command_feed_text(_buffer_text(cmd_b))
+	_set_combat_feed_text(_buffer_text(cbt_b))
+
+
+func _set_command_feed_text(text: String) -> void:
+	if _command_feed != null:
+		_command_feed.text = text
+	if _world_command_overlay != null:
+		_world_command_overlay.text = text
+
+
+func _set_combat_feed_text(text: String) -> void:
+	if _combat_feed != null:
+		_combat_feed.text = text
+	if _world_combat_overlay != null:
+		_world_combat_overlay.text = text
 
 
 func _feed_line_is_combat_channel(line: String) -> bool:
@@ -2664,12 +2651,10 @@ func _feed_line_is_combat_channel(line: String) -> bool:
 	if t.begins_with("[ui]"):
 		var low: String = t.to_lower()
 		if (
-			low.contains("hunt needs")
-			or low.contains("follow needs")
-			or low.contains("assist combat needs")
-			or low.contains("queued ")
-			or low.contains("automation dispatch")
-			or low.contains("cleared automation queue")
+			low.contains("follow armed")
+			or low.contains("assist armed")
+			or low.contains("stopped automation")
+			or low.contains("runner list first")
 		):
 			return false
 		if (
@@ -2708,9 +2693,9 @@ func _append_command_feed(line: String, character_id: StringName = &"") -> void:
 	_append_to_feed_buffer(bucket, line)
 	if cid == _focus_character_id:
 		if combat_ch:
-			_combat_feed.text = _buffer_text(bucket)
+			_set_combat_feed_text(_buffer_text(bucket))
 		else:
-			_command_feed.text = _buffer_text(bucket)
+			_set_command_feed_text(_buffer_text(bucket))
 
 
 func _append_command_feed_to_each(line: String, character_ids: PackedStringArray) -> void:
@@ -2837,23 +2822,480 @@ func _on_automation_status_logged(runner_id: StringName, message: String) -> voi
 
 
 func _mount_world() -> void:
-	var packed: PackedScene = load(GameConstants.PLACEHOLDER_MAP) as PackedScene
-	if packed == null:
-		push_error("MainShell: missing map at %s" % GameConstants.PLACEHOLDER_MAP)
+	_load_world_map(WorldCatalog.START_MAP_ID, &"", Vector2.ZERO, true)
+
+
+func _world_map_scene_path() -> String:
+	return GameConstants.WORLD_MAP
+
+
+func _refresh_zone_label() -> void:
+	if _hud_zone == null:
 		return
+	_hud_zone.text = "Zone: %s" % WorldCatalog.map_display_name(_current_map_id)
+
+
+func _stash_visible_character_poses() -> void:
+	for cid in _world_actor_by_id.keys():
+		var body: Node2D = _world_actor_by_id[cid] as Node2D
+		if body == null:
+			continue
+		## Skip characters already assigned to another map (pending / completed travel).
+		## Re-stashing them from the old body would wipe their destination pose.
+		var assigned: StringName = _character_map_by_id.get(cid, _current_map_id) as StringName
+		if assigned != _current_map_id:
+			continue
+		_character_pos_by_id[cid] = body.global_position
+		_character_map_by_id[cid] = _current_map_id
+
+
+func _character_map_of(cid: StringName) -> StringName:
+	if cid == &"":
+		return WorldCatalog.START_MAP_ID
+	return _character_map_by_id.get(cid, WorldCatalog.START_MAP_ID) as StringName
+
+
+func _character_is_logged_in(cid: StringName) -> bool:
+	if _registry == null or cid == &"":
+		return false
+	var data: Resource = _registry.get_character(cid)
+	return data != null and bool(data.is_logged_in)
+
+
+func _character_label(cid: StringName) -> String:
+	if _registry != null and cid != &"":
+		var data: Resource = _registry.get_character(cid)
+		if data != null:
+			var nm := str(data.user_name)
+			if not nm.is_empty():
+				return nm
+	return String(cid)
+
+
+func _leader_body_on_current_map(leader_id: StringName) -> bool:
+	return _world_actor_by_id.get(leader_id) is Node2D
+
+
+func _automation_bound_leader(cid: StringName) -> StringName:
+	if _automation == null or cid == &"":
+		return &""
+	var task_var: Variant = _automation.get_active_task_for(cid)
+	if task_var == null or not (task_var is AutomationSystem.AutomationTask):
+		return &""
+	return (task_var as AutomationSystem.AutomationTask).bound_character_id()
+
+
+func _blocks_solo_portal_travel(cid: StringName) -> bool:
+	## Assigned followers wait for their leader instead of stepping through a gate alone.
+	if cid == &"":
+		return false
+	var leader_id: StringName = _automation_bound_leader(cid)
+	if leader_id == &"" or leader_id == cid or not _character_is_logged_in(leader_id):
+		return false
+	if _leader_body_on_current_map(leader_id):
+		return true
+	return _character_map_of(leader_id) == _current_map_id
+
+
+func _portal_companion_ids(traveler_id: StringName, from_map: StringName) -> Array[StringName]:
+	var present: Array = []
+	var bound: Dictionary = {}
+	var skip: Dictionary = {}
+	var sources: Array = []
+	if _registry != null and _registry.has_method("list_character_ids"):
+		for listed_id in _registry.list_character_ids():
+			sources.append(listed_id)
+	else:
+		for listed_id in _world_actor_by_id.keys():
+			sources.append(listed_id)
+	for raw in sources:
+		var cid := StringName(str(raw))
+		if cid == &"" or not _character_is_logged_in(cid):
+			continue
+		if _character_map_of(cid) != from_map:
+			continue
+		present.append(cid)
+		var leader_id: StringName = _automation_bound_leader(cid)
+		if leader_id != &"":
+			bound[cid] = leader_id
+	return AutomationSystem.collect_portal_companions(traveler_id, present, bound, skip)
+
+
+func _set_hunt_nav(body: Node, active: bool) -> void:
+	if body != null and body.has_method("set_hunt_navigation_active"):
+		body.set_hunt_navigation_active(active)
+
+
+func _chase_velocity(from_p: Vector2, to_p: Vector2) -> Vector2:
+	var diff: Vector2 = to_p - from_p
+	if diff.length_squared() < 1.0:
+		return Vector2.ZERO
+	return diff.normalized() * _FOLLOW_CHASE_SPEED
+
+
+func _automation_motion_for(
+	cid: StringName,
+	body: Node2D,
+	at: AutomationSystem.AutomationTask,
+	prey_hunters: Dictionary,
+) -> Dictionary:
+	var motion := {"velocity": Vector2.ZERO, "use_nav": false}
+	var leader_id: StringName = at.bound_character_id()
+	if leader_id == &"" or leader_id == cid or not _character_is_logged_in(leader_id):
+		_set_hunt_nav(body, false)
+		return motion
+	var leader_body: Node2D = _world_actor_by_id.get(leader_id) as Node2D
+	if leader_body == null:
+		_set_hunt_nav(body, false)
+		var leader_map: StringName = _character_map_of(leader_id)
+		if leader_map == _current_map_id:
+			return motion
+		var hop: Dictionary = WorldCatalog.next_portal_toward(_current_map_id, leader_map)
+		if hop.is_empty():
+			return motion
+		var portal_pos: Vector2 = hop.get("position", Vector2.ZERO) as Vector2
+		motion["velocity"] = _chase_velocity(body.global_position, portal_pos)
+		return motion
+	if at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
+		var prey: Node2D = null
+		if not _assist_should_close_for_heal(cid, leader_id):
+			prey = _pick_assist_enemy_for_runner(cid, leader_id)
+		if prey != null and body.has_method("set_hunt_navigation_active"):
+			var reach: float = _engagement_range_for_hunter(cid)
+			var gap: float = body.global_position.distance_to(prey.global_position)
+			if gap > reach * 0.92:
+				motion["use_nav"] = true
+				body.set_hunt_navigation_active(true)
+				body.update_hunt_navigation_goal(_hunt_ring_goal_for(prey, cid, prey_hunters))
+				return motion
+		_set_hunt_nav(body, false)
+		motion["velocity"] = _follow_velocity_toward(
+			body.global_position, leader_body.global_position, at
+		)
+		return motion
+	if at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER:
+		_set_hunt_nav(body, false)
+		motion["velocity"] = _follow_velocity_toward(
+			body.global_position, leader_body.global_position, at
+		)
+		return motion
+	_set_hunt_nav(body, false)
+	return motion
+
+
+func _automation_assignment_label(cid: StringName) -> String:
+	if _automation == null or cid == &"":
+		return "none"
+	var task_var: Variant = _automation.get_active_task_for(cid)
+	if task_var == null:
+		var queued: Array = _automation.get_queue_snapshot_for(cid)
+		if not queued.is_empty():
+			task_var = queued[0]
+	if task_var == null or not (task_var is AutomationSystem.AutomationTask):
+		return "none"
+	var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
+	var bound: StringName = at.bound_character_id()
+	if bound == &"":
+		return "none"
+	var verb := "Task"
+	if at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER:
+		verb = "Follow"
+	elif at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
+		verb = "Assist"
+	return "%s → %s" % [verb, _character_label(bound)]
+
+
+func _ensure_view_map_for_focus() -> void:
+	if _focus_character_id == &"":
+		_sync_world_actors()
+		return
+	var want: StringName = _character_map_of(_focus_character_id)
+	if want != _current_map_id:
+		_load_world_map(want)
+	else:
+		_sync_world_actors()
+		_apply_world_control_focus()
+		_snap_focus_follow_camera()
+
+
+func _load_world_map(
+	map_id: StringName,
+	_arrival_portal: StringName = &"",
+	_party_anchor: Vector2 = Vector2.ZERO,
+	_initial: bool = false,
+) -> void:
+	var path: String = _world_map_scene_path()
+	var packed: PackedScene = load(path) as PackedScene
+	if packed == null:
+		packed = load(GameConstants.PLACEHOLDER_MAP) as PackedScene
+		if packed == null:
+			push_error("MainShell: missing world map at %s" % path)
+			return
+	_stash_visible_character_poses()
 	_world_actor_by_id.clear()
+	_corpse_node_by_id.clear()
+	_merchant_node_by_id.clear()
+	_actors_root = null
+	_world_map_node = null
 	for ch in _world_viewport.get_children():
-		ch.queue_free()
+		_world_viewport.remove_child(ch)
+		ch.free()
 	var instance: Node = packed.instantiate()
 	_world_viewport.add_child(instance)
-	_actors_root = null
+	_world_map_node = instance
+	if instance.has_method("configure"):
+		instance.call("configure", map_id)
+	_current_map_id = map_id
+	if instance.has_signal("portal_body_entered"):
+		if not instance.portal_body_entered.is_connected(_on_portal_body_entered):
+			instance.portal_body_entered.connect(_on_portal_body_entered)
 	if instance.has_method("get_actors_root"):
 		_actors_root = instance.call("get_actors_root") as Node2D
 	else:
 		var maybe_actors: Node = instance.get_node_or_null("Actors")
 		if maybe_actors is Node2D:
 			_actors_root = maybe_actors as Node2D
-	_spawn_default_merchant_marker()
+	_register_map_merchants()
+	if _merchant_node_by_id.is_empty():
+		_spawn_default_merchant_marker()
+	## Only characters already on this map appear; poses come from per-character stash.
+	_sync_world_actors(false)
+	_apply_world_control_focus()
+	_snap_focus_follow_camera()
+	call_deferred(&"_snap_focus_follow_camera")
+	_refresh_zone_label()
+	_portal_arrive_immunity_sec = _PORTAL_ARRIVE_IMMUNITY_SEC
+	_portal_travel_lock = false
+	if _map_transition != null:
+		_map_transition.notify_loaded(map_id)
+
+
+func _portal_arrival_clearance(portal_pos: Vector2) -> Vector2:
+	## Step toward map center so the party clears the portal Area2D (half-size ~52).
+	var toward := -portal_pos
+	if toward.length_squared() < 1.0:
+		toward = Vector2.DOWN
+	return toward.normalized() * _PORTAL_ARRIVAL_CLEARANCE_PX
+
+
+func _snap_focus_follow_camera() -> void:
+	var focus_n: Node = _world_actor_by_id.get(_focus_character_id) as Node
+	if focus_n != null and focus_n.has_method("snap_follow_camera"):
+		focus_n.call("snap_follow_camera")
+
+
+func _on_portal_body_entered(
+	portal_id: StringName, to_map: StringName, arrival_portal: StringName, body: Node
+) -> void:
+	if _portal_travel_lock or _portal_arrive_immunity_sec > 0.0:
+		return
+	if body == null or not body.is_in_group(&"world_party_actors"):
+		return
+	var cid: StringName = _party_character_id_from_world_body(body as Node2D)
+	if cid == &"":
+		return
+	if _blocks_solo_portal_travel(cid):
+		return
+	## The body that entered travels. Followers and assistants assigned to them are pulled through too.
+	_portal_travel_lock = true
+	call_deferred(&"_travel_character_to_map", cid, to_map, arrival_portal, portal_id)
+
+
+func _travel_character_to_map(
+	cid: StringName,
+	to_map: StringName,
+	arrival_portal: StringName = &"",
+	from_portal: StringName = &"",
+) -> void:
+	if cid == &"" or to_map == &"":
+		_portal_travel_lock = false
+		return
+	var from_map: StringName = _character_map_of(cid)
+	if to_map == from_map:
+		_portal_travel_lock = false
+		return
+	## Stash others first, then assign traveler destination (stash skips reassigned maps).
+	_stash_visible_character_poses()
+	var companions: Array[StringName] = _portal_companion_ids(cid, from_map)
+	var portal_pos: Vector2 = WorldCatalog.portal_position(to_map, arrival_portal)
+	var arrival_step: Vector2 = _portal_arrival_clearance(portal_pos)
+	var arrival_pos: Vector2 = portal_pos + arrival_step
+	_character_map_by_id[cid] = to_map
+	_character_pos_by_id[cid] = arrival_pos
+	var step_dir := arrival_step.normalized()
+	if step_dir.length_squared() < 0.01:
+		step_dir = Vector2.DOWN
+	for i in companions.size():
+		var comp_id: StringName = companions[i]
+		_character_map_by_id[comp_id] = to_map
+		_character_pos_by_id[comp_id] = (
+			arrival_pos + step_dir * _PORTAL_COMPANION_STEP_PX * float(i + 1)
+		)
+	if _quest != null and _quest.has_method("notify_travel"):
+		_quest.notify_travel(from_map, to_map)
+	_append_command_feed(
+		"[travel] Arrived in %s." % WorldCatalog.map_display_name(to_map),
+		cid,
+	)
+	for followed_id in companions:
+		_append_command_feed(
+			(
+				"[travel] %s followed %s through the gate into %s."
+				% [
+					_character_label(followed_id),
+					_character_label(cid),
+					WorldCatalog.map_display_name(to_map),
+				]
+			),
+			followed_id,
+		)
+	## Controlled/focus traveler: load their destination and put the camera on them.
+	## Also treat "is_controlled" walker as the view owner when focus id mismatches.
+	var follow_traveler: bool = cid == _focus_character_id or companions.has(_focus_character_id)
+	if not follow_traveler and _world_actor_by_id.has(cid):
+		var walker: Node = _world_actor_by_id[cid] as Node
+		if walker != null and walker.get("is_controlled") == true:
+			_focus_character_id = cid
+			follow_traveler = true
+	if follow_traveler:
+		if _map_transition != null:
+			_map_transition.request_transition(from_map, to_map, from_portal)
+		_load_world_map(to_map)
+		return
+	## Non-focus travelers leave the viewed map; remaining actors keep working.
+	var leaving: Array[StringName] = [cid]
+	leaving.append_array(companions)
+	for leave_id in leaving:
+		if not _world_actor_by_id.has(leave_id):
+			continue
+		var dead: Node = _world_actor_by_id[leave_id] as Node
+		_world_actor_by_id.erase(leave_id)
+		if dead != null and is_instance_valid(dead):
+			dead.queue_free()
+	_portal_travel_lock = false
+
+
+func _talk_to_npc_node(npc: Node2D) -> bool:
+	if npc == null or _quest == null:
+		return false
+	var npc_id: StringName = npc.get_meta("npc_id", &"") as StringName
+	if npc_id == &"":
+		return false
+	var result: Dictionary = {}
+	if _quest.has_method("talk_npc"):
+		result = _quest.call("talk_npc", npc_id) as Dictionary
+	for line in result.get("lines", []) as Array:
+		_append_command_feed("[talk] %s" % str(line), _focus_character_id)
+	_apply_quest_item_grants(result.get("grant_items", []))
+	_try_consume_quest_delivery(result.get("consume_item", {}))
+	var turn_id: StringName = result.get("ready_turn_in", &"") as StringName
+	if turn_id != &"":
+		_grant_quest_turn_in(turn_id)
+	if bool(result.get("opened_merchant", false)) or npc.is_in_group(&"world_merchants"):
+		var mid: StringName = npc.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+		_selection_world_kind = "merchant"
+		_selection_world_id = mid
+		_selection_world_node = npc
+		_selection_portrait_source = "world"
+		_refresh_selection_portrait()
+		if bool(result.get("opened_merchant", false)):
+			_open_merchant_trade_dialog(mid)
+	_rebuild_quest_panel()
+	return true
+
+
+func _grant_quest_turn_in(quest_id: StringName) -> void:
+	if _quest == null or quest_id == &"":
+		return
+	var rewards: Dictionary = {}
+	if _quest.has_method("turn_in"):
+		rewards = _quest.call("turn_in", quest_id) as Dictionary
+	elif _quest.has_method("get_rewards"):
+		rewards = _quest.call("get_rewards", quest_id) as Dictionary
+		_quest.complete(quest_id)
+	else:
+		_quest.complete(quest_id)
+	var cid: StringName = _focus_character_id
+	if cid == &"":
+		return
+	var xp: int = int(rewards.get("xp", 0))
+	if xp > 0 and _progression != null and _progression.has_method("add_total_experience"):
+		_progression.add_total_experience(cid, xp)
+		_append_command_feed("[quest] +%d xp" % xp, cid)
+	if _inventory != null:
+		for entry in rewards.get("items", []) as Array:
+			var d: Dictionary = entry as Dictionary
+			var item_id := StringName(str(d.get("item_id", "")))
+			var qty: int = maxi(1, int(d.get("quantity", 1)))
+			if item_id != &"":
+				_inventory.try_add_item(cid, item_id, qty)
+				_append_command_feed("[quest] Received %s x%d" % [String(item_id), qty], cid)
+	_rebuild_quest_panel()
+	_refresh_party_cards()
+	_refresh_hud_vitals()
+
+
+func _apply_quest_item_grants(grants: Variant) -> void:
+	if typeof(grants) != TYPE_ARRAY or (grants as Array).is_empty() or _inventory == null:
+		return
+	if _focus_character_id == &"":
+		_append_command_feed("[quest] Control a character to receive the supplies.")
+		return
+	for raw in grants as Array:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var d: Dictionary = raw as Dictionary
+		var item_id := StringName(str(d.get("item_id", "")))
+		var qty: int = maxi(1, int(d.get("quantity", 1)))
+		if item_id == &"":
+			continue
+		var have := 0
+		if _inventory.has_method("count_item"):
+			have = int(_inventory.call("count_item", _focus_character_id, item_id))
+		var missing: int = qty - have
+		if missing <= 0:
+			continue
+		var left: int = int(_inventory.try_add_item(_focus_character_id, item_id, missing))
+		var got: int = missing - left
+		var label := _item_display_name(item_id)
+		if got > 0:
+			_append_command_feed("[quest] Received %s x%d." % [label, got], _focus_character_id)
+		if left > 0:
+			_append_command_feed("[quest] No room for %s." % label, _focus_character_id)
+
+
+func _try_consume_quest_delivery(spec: Variant) -> void:
+	if typeof(spec) != TYPE_DICTIONARY or (spec as Dictionary).is_empty():
+		return
+	var d: Dictionary = spec as Dictionary
+	var quest_id := StringName(str(d.get("quest_id", "")))
+	var item_id := StringName(str(d.get("item_id", "")))
+	var qty: int = maxi(1, int(d.get("quantity", 1)))
+	if quest_id == &"" or item_id == &"" or _quest == null or _inventory == null:
+		return
+	var label := _item_display_name(item_id)
+	if _focus_character_id == &"":
+		_append_command_feed("[quest] Control a character carrying %s to turn this in." % label)
+		return
+	var removed := false
+	if _inventory.has_method("try_remove_item"):
+		removed = bool(_inventory.call("try_remove_item", _focus_character_id, item_id, qty))
+	if not removed:
+		_append_command_feed("[quest] Sister Halden still needs %s." % label, _focus_character_id)
+		return
+	if _quest.has_method("mark_delivery_handed_in"):
+		_quest.call("mark_delivery_handed_in", quest_id)
+	_append_command_feed("[quest] Handed over %s." % label, _focus_character_id)
+	if _quest.has_method("can_turn_in") and bool(_quest.call("can_turn_in", quest_id)):
+		_grant_quest_turn_in(quest_id)
+
+
+func _item_display_name(item_id: StringName) -> String:
+	var desc: Dictionary = _static_item_description(item_id)
+	var label := str(desc.get("display_name", ""))
+	if label.is_empty():
+		return String(item_id)
+	return label
 
 
 func _setup_hud_placeholders() -> void:
@@ -2966,18 +3408,25 @@ func _portrait_color_for(id: StringName) -> Color:
 	return Color.from_hsv(h, 0.5, 0.55, 1.0)
 
 
-func _sync_world_actors() -> void:
+func _sync_world_actors(apply_focus: bool = true) -> void:
 	if _actors_root == null or _registry == null:
 		return
-	## All logged-in characters stay in the world regardless of which group is active (party switch is UI context only).
-	var logged_in_list: Array = []
+	## Logged-in characters present only on the currently viewed map.
+	var on_this_map: Array = []
 	if _registry.has_method("list_character_ids"):
 		for cid in _registry.list_character_ids():
 			var data: Resource = _registry.get_character(cid)
-			if data != null and bool(data.is_logged_in):
-				logged_in_list.append(cid)
+			if data == null or not bool(data.is_logged_in):
+				continue
+			if not _character_map_by_id.has(cid):
+				_character_map_by_id[cid] = WorldCatalog.START_MAP_ID
+				_character_pos_by_id[cid] = WorldCatalog.default_spawn_position(
+					WorldCatalog.START_MAP_ID
+				)
+			if _character_map_of(cid) == _current_map_id:
+				on_this_map.append(cid)
 	var should_exist: Dictionary = {}
-	for cid in logged_in_list:
+	for cid in on_this_map:
 		should_exist[cid] = true
 	var to_remove: Array = []
 	for cid in _world_actor_by_id.keys():
@@ -2985,23 +3434,27 @@ func _sync_world_actors() -> void:
 			to_remove.append(cid)
 	for cid in to_remove:
 		var dead: Node = _world_actor_by_id[cid] as Node
+		if dead is Node2D:
+			_character_pos_by_id[cid] = (dead as Node2D).global_position
 		_world_actor_by_id.erase(cid)
 		if dead != null and is_instance_valid(dead):
 			dead.queue_free()
-	for i in range(logged_in_list.size()):
-		var cid2: StringName = logged_in_list[i]
-		if not _world_actor_by_id.has(cid2):
-			var spawn_x: float = 0.0
-			for other_id in _world_actor_by_id.keys():
-				var ex: Node2D = _world_actor_by_id[other_id] as Node2D
-				if ex != null:
-					spawn_x = maxf(spawn_x, ex.position.x + 56.0)
-			var wa: Node = WorldActorScene.instantiate()
-			wa.set_actor_id(cid2)
-			wa.position = Vector2(spawn_x, 0.0)
-			_actors_root.add_child(wa)
-			_world_actor_by_id[cid2] = wa
-	_apply_world_control_focus()
+	for i in range(on_this_map.size()):
+		var cid2: StringName = on_this_map[i]
+		if _world_actor_by_id.has(cid2):
+			continue
+		var wa: Node = WorldActorScene.instantiate()
+		wa.set_actor_id(cid2)
+		var spawn_pos: Vector2 = (
+			_character_pos_by_id.get(cid2, WorldCatalog.default_spawn_position(_current_map_id))
+			as Vector2
+		)
+		wa.position = spawn_pos
+		_actors_root.add_child(wa)
+		_world_actor_by_id[cid2] = wa
+		wa.global_position = spawn_pos
+	if apply_focus:
+		_apply_world_control_focus()
 	_sync_world_actor_colors_from_cards()
 	_ensure_meditation_signals_on_actors()
 	_refresh_login_button_states()
@@ -3012,6 +3465,8 @@ func _apply_world_control_focus() -> void:
 		var node: Node = _world_actor_by_id[cid] as Node
 		if node != null and node.has_method("set_controlled"):
 			node.set_controlled(cid == _focus_character_id)
+		if cid == _focus_character_id and node != null and node.has_method("snap_follow_camera"):
+			node.call("snap_follow_camera")
 
 
 func _sync_trade_positions_from_world() -> void:
@@ -3041,6 +3496,33 @@ func _sync_world_actor_colors_from_cards() -> void:
 		var c: Color = card.get_display_portrait_color()
 		c.a = 1.0
 		node.set_glyph_color(c)
+	_sync_world_actor_weapon_visuals()
+
+
+func _sync_world_actor_weapon_visuals() -> void:
+	if _equipment == null or _catalog == null:
+		return
+	for cid in _world_actor_by_id.keys():
+		var node: Node = _world_actor_by_id[cid] as Node
+		if node == null or not node.has_method("refresh_equipment_visual"):
+			continue
+		var main_def: Resource = WeaponItemUtils.main_hand_definition(cid, _equipment, _catalog)
+		var kind := "sword"
+		if main_def != null:
+			var wk: String = WeaponItemUtils.weapon_kind(main_def)
+			if wk == "missile":
+				kind = "bow"
+			elif wk == "casting":
+				kind = "staff"
+			else:
+				kind = "sword"
+		else:
+			kind = ""
+		var off := ""
+		var off_id: StringName = _equipment.get_equipped_item(cid, StringName("off_hand"))
+		if off_id != &"":
+			off = "shield"
+		node.call("refresh_equipment_visual", kind, off)
 
 
 func _refresh_party_cards() -> void:
@@ -3100,7 +3582,6 @@ func _refresh_party_cards() -> void:
 		if c.has_method("set_selected"):
 			c.set_selected(j == _selected_card_slot)
 	_sync_world_actor_colors_from_cards()
-	_refresh_follow_target_options()
 
 
 func _prey_hunters_map() -> Dictionary:
@@ -3115,14 +3596,15 @@ func _prey_hunters_map() -> Dictionary:
 				continue
 			var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
 			var prey: Node2D = null
-			if at.type == AutomationSystem.TaskType.HUNT and not at.data.get("sim_only", false):
-				prey = _find_nearest_enemy((node as Node2D).global_position)
-			elif at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
-				var ally_var: Variant = at.data.get("ally_character_id", &"")
-				var ally_id: StringName = (
-					ally_var as StringName if ally_var is StringName else StringName(str(ally_var))
-				)
-				prey = _pick_assist_enemy_for_runner(cid, ally_id)
+			if at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
+				var ally_id: StringName = at.bound_character_id()
+				if (
+					ally_id != &""
+					and ally_id != cid
+					and _leader_body_on_current_map(ally_id)
+					and not _assist_should_close_for_heal(cid, ally_id)
+				):
+					prey = _pick_assist_enemy_for_runner(cid, ally_id)
 			if prey == null or not is_instance_valid(prey):
 				continue
 			var iid: int = prey.get_instance_id()
@@ -3166,176 +3648,68 @@ func _hunt_ring_goal_for(prey: Node2D, hunter_cid: StringName, prey_hunters: Dic
 	return center + Vector2(cos(theta), sin(theta)) * ring_r
 
 
+func _follow_velocity_toward(
+	from_p: Vector2, to_p: Vector2, task: AutomationSystem.AutomationTask
+) -> Vector2:
+	var tile_px: float = float(GameConstants.TILE_SIZE_PX)
+	var min_sep_px: float = tile_px * float(GameConstants.FOLLOW_MIN_SEPARATION_TILES)
+	var resume_px: float = tile_px * float(GameConstants.FOLLOW_RESUME_CHASE_TILES)
+	const FOLLOW_SPEED: float = _FOLLOW_CHASE_SPEED
+	const FOLLOW_BACKOFF_SPEED: float = 120.0
+	var diff: Vector2 = to_p - from_p
+	var dist: float = diff.length()
+	var caught: bool = bool(task.data.get("follow_caught_up", false))
+	var vel := Vector2.ZERO
+	if dist < 0.001:
+		task.data["follow_caught_up"] = true
+		return Vector2.ZERO
+	if dist < min_sep_px * 0.92:
+		vel = -diff.normalized() * FOLLOW_BACKOFF_SPEED
+		caught = true
+	elif caught:
+		if dist >= resume_px:
+			caught = false
+		else:
+			vel = Vector2.ZERO
+	elif dist > min_sep_px:
+		vel = diff.normalized() * FOLLOW_SPEED
+	else:
+		caught = true
+		vel = Vector2.ZERO
+	task.data["follow_caught_up"] = caught
+	return vel
+
+
 func _apply_follow_movement(_delta: float) -> void:
 	if _automation == null:
 		return
 	var prey_hunters: Dictionary = _prey_hunters_map()
-	var tile_px: float = float(GameConstants.TILE_SIZE_PX)
-	var min_sep_px: float = tile_px * float(GameConstants.FOLLOW_MIN_SEPARATION_TILES)
-	var resume_px: float = tile_px * float(GameConstants.FOLLOW_RESUME_CHASE_TILES)
-	const FOLLOW_SPEED: float = 170.0
-	const FOLLOW_BACKOFF_SPEED: float = 120.0
 	for cid in _world_actor_by_id.keys():
 		var node: Node = _world_actor_by_id[cid]
 		if node == null or not node.has_method("set_automation_velocity"):
 			continue
 		var vel := Vector2.ZERO
-		var use_hunt_nav: bool = false
+		var use_nav: bool = false
 		var task_var: Variant = _automation.get_active_task_for(cid)
-		if task_var != null and task_var is AutomationSystem.AutomationTask:
+		if task_var != null and task_var is AutomationSystem.AutomationTask and node is Node2D:
 			var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
-			if at.type == AutomationSystem.TaskType.HUNT and not at.data.get("sim_only", false):
-				if node is Node2D and node.has_method("set_hunt_navigation_active"):
-					var prey: Node2D = _find_nearest_enemy((node as Node2D).global_position)
-					if prey != null:
-						var hunt_reach: float = _engagement_range_for_hunter(cid)
-						var diff_h: Vector2 = (
-							prey.global_position - (node as Node2D).global_position
-						)
-						if diff_h.length() > hunt_reach * 0.92:
-							use_hunt_nav = true
-							node.set_hunt_navigation_active(true)
-							node.update_hunt_navigation_goal(
-								_hunt_ring_goal_for(prey, cid, prey_hunters)
-							)
-						else:
-							node.set_hunt_navigation_active(false)
-					else:
-						node.set_hunt_navigation_active(false)
-			elif at.type == AutomationSystem.TaskType.ASSIST_COMBAT:
-				var ally_var: Variant = at.data.get("ally_character_id", &"")
-				var ally_id: StringName = (
-					ally_var as StringName if ally_var is StringName else StringName(str(ally_var))
+			if (
+				at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER
+				or at.type == AutomationSystem.TaskType.ASSIST_COMBAT
+			):
+				var motion: Dictionary = _automation_motion_for(
+					cid, node as Node2D, at, prey_hunters
 				)
-				if node is Node2D and node.has_method("set_hunt_navigation_active"):
-					var prey_a: Node2D = _pick_assist_enemy_for_runner(cid, ally_id)
-					if prey_a != null:
-						var assist_reach: float = _engagement_range_for_hunter(cid)
-						var diff_a: Vector2 = (
-							prey_a.global_position - (node as Node2D).global_position
-						)
-						if diff_a.length() > assist_reach * 0.92:
-							use_hunt_nav = true
-							node.set_hunt_navigation_active(true)
-							node.update_hunt_navigation_goal(
-								_hunt_ring_goal_for(prey_a, cid, prey_hunters)
-							)
-						else:
-							node.set_hunt_navigation_active(false)
-					else:
-						node.set_hunt_navigation_active(false)
-			else:
-				if node.has_method("set_hunt_navigation_active"):
-					node.set_hunt_navigation_active(false)
-				if (
-					cid != _focus_character_id
-					and at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER
-				):
-					var tid_var: Variant = at.data.get("target_character_id", &"")
-					var tid: StringName = &""
-					if tid_var is StringName:
-						tid = tid_var as StringName
-					else:
-						tid = StringName(str(tid_var))
-					if tid != &"" and tid != cid:
-						var tgt_node: Node = _world_actor_by_id.get(tid) as Node
-						if tgt_node is Node2D and node is Node2D:
-							var from_p: Vector2 = (node as Node2D).global_position
-							var to_p: Vector2 = (tgt_node as Node2D).global_position
-							var diff: Vector2 = to_p - from_p
-							var dist: float = diff.length()
-							var caught: bool = bool(at.data.get("follow_caught_up", false))
-							if dist < min_sep_px * 0.92:
-								vel = -diff.normalized() * FOLLOW_BACKOFF_SPEED
-								caught = true
-							elif caught:
-								if dist >= resume_px:
-									caught = false
-								else:
-									vel = Vector2.ZERO
-							else:
-								if dist > min_sep_px:
-									vel = diff.normalized() * FOLLOW_SPEED
-								else:
-									caught = true
-									vel = Vector2.ZERO
-							at.data["follow_caught_up"] = caught
-		else:
-			if node.has_method("set_hunt_navigation_active"):
+				vel = motion.get("velocity", Vector2.ZERO) as Vector2
+				use_nav = bool(motion.get("use_nav", false))
+			elif node.has_method("set_hunt_navigation_active"):
 				node.set_hunt_navigation_active(false)
-		if use_hunt_nav:
+		elif node.has_method("set_hunt_navigation_active"):
+			node.set_hunt_navigation_active(false)
+		if use_nav:
 			node.set_automation_velocity(Vector2.ZERO)
-		elif cid != _focus_character_id:
-			node.set_automation_velocity(vel)
 		else:
-			node.set_automation_velocity(Vector2.ZERO)
-
-
-func _sync_follow_dropdown_selection_from_panel_b() -> void:
-	if _opt_follow_target == null:
-		return
-	var n_items: int = _opt_follow_target.item_count
-	if n_items <= 0:
-		return
-	var want: StringName = &""
-	var self_cid: StringName = _drafting_automation_character_id()
-	if self_cid == &"":
-		self_cid = _focus_character_id
-	if (
-		_selection_portrait_source == "world"
-		and _selection_world_kind == "actor"
-		and _selection_world_id != &""
-	):
-		var cand: StringName = _selection_world_id
-		if cand != self_cid and _follow_roster_contains(cand):
-			want = cand
-	var pick: int = -1
-	if want != &"":
-		for i in range(n_items):
-			var meta: Variant = _opt_follow_target.get_item_metadata(i)
-			if meta == null:
-				continue
-			if StringName(str(meta)) == want:
-				pick = i
-				break
-	_opt_follow_target.set_block_signals(true)
-	if pick >= 0:
-		_opt_follow_target.select(pick)
-	elif n_items > 0:
-		_opt_follow_target.select(0)
-	_opt_follow_target.set_block_signals(false)
-
-
-func _follow_roster_contains(cid: StringName) -> bool:
-	if _group_system == null or not _group_system.has_method("get_roster"):
-		return false
-	for r in _group_system.get_roster():
-		if r == cid:
-			return true
-	return false
-
-
-func _refresh_follow_target_options() -> void:
-	if _opt_follow_target == null:
-		return
-	_opt_follow_target.set_block_signals(true)
-	_option_button_clear_all(_opt_follow_target)
-	var added: int = 0
-	var self_cid: StringName = _resolve_runner_to_character_id(_current_runner_id)
-	if self_cid == &"":
-		self_cid = _focus_character_id
-	if _group_system != null and _group_system.has_method("get_roster") and _registry != null:
-		for cid in _group_system.get_roster():
-			if cid == self_cid:
-				continue
-			var data: Resource = _registry.get_character(cid)
-			var label: String = str(data.user_name) if data != null else String(cid)
-			_opt_follow_target.add_item("%s (%s)" % [label, String(cid)])
-			_opt_follow_target.set_item_metadata(_opt_follow_target.item_count - 1, cid)
-			added += 1
-	if added == 0:
-		_opt_follow_target.add_item("(no other party members)")
-	_sync_follow_dropdown_selection_from_panel_b()
+			node.set_automation_velocity(vel)
 
 
 func _rebuild_progression_panels() -> void:
@@ -3597,396 +3971,155 @@ func _on_buy_skill_pressed(skill_id: StringName) -> void:
 func _ensure_automation_tab_controls() -> void:
 	if _automation_tab_built_revision >= _AUTOMATION_PANEL_REVISION:
 		return
-	var prev_scroll: int = 0
-	for child in _d_automation_host.get_children():
-		if child is ScrollContainer:
-			prev_scroll = (child as ScrollContainer).scroll_vertical
-			break
 	_automation_tab_built_revision = _AUTOMATION_PANEL_REVISION
 	for c in _d_automation_host.get_children():
 		c.queue_free()
-	_opt_follow_target = null
-	_opt_automation_task = null
-	_chk_automation_queue_hold = null
-	_chk_automation_queue_preemption = null
-	_opt_automation_preset = null
-	_btn_automation_preset_apply = null
-	_lbl_automation_context = null
-	_automation_follow_block = null
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 4)
 	margin.add_theme_constant_override("margin_right", 4)
 	margin.add_theme_constant_override("margin_top", 4)
 	margin.add_theme_constant_override("margin_bottom", 4)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
-	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var hint := Label.new()
-	hint.text = (
-		"Pick a task, Add to queue, then Begin. When Follow is selected, choose a party follow target "
-		+ "below; if B.b has a followable ally, that entry is selected by default."
-	)
+	hint.text = "Follow and Assist are in Panel E. They use the character selected in Panel B.b."
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(hint)
-	_lbl_automation_context = Label.new()
-	_lbl_automation_context.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(_lbl_automation_context)
-	_chk_automation_queue_hold = CheckBox.new()
-	_chk_automation_queue_hold.text = "Hold queue until Begin"
-	_chk_automation_queue_hold.button_pressed = true
-	_chk_automation_queue_hold.toggled.connect(_on_automation_queue_hold_toggled)
-	v.add_child(_chk_automation_queue_hold)
-	_chk_automation_queue_preemption = CheckBox.new()
-	_chk_automation_queue_preemption.text = "Higher queue priority may preempt interruptible tasks"
-	if _automation != null:
-		_chk_automation_queue_preemption.button_pressed = (
-			_automation.queue_preempts_lower_priority_active
-		)
-	_chk_automation_queue_preemption.toggled.connect(_on_automation_queue_preemption_toggled)
-	v.add_child(_chk_automation_queue_preemption)
-	var row_pick := HBoxContainer.new()
-	row_pick.add_theme_constant_override("separation", 8)
-	var lbl_task := Label.new()
-	lbl_task.text = "Task:"
-	row_pick.add_child(lbl_task)
-	_opt_automation_task = OptionButton.new()
-	_opt_automation_task.custom_minimum_size = Vector2(200, 0)
-	_opt_automation_task.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for pair in [
-		["Idle", AutomationSystem.TaskType.IDLE],
-		["Wait", AutomationSystem.TaskType.WAIT],
-		["Hunt", AutomationSystem.TaskType.HUNT],
-		["Follow", AutomationSystem.TaskType.FOLLOW_CHARACTER],
-		["Assist combat", AutomationSystem.TaskType.ASSIST_COMBAT],
-		["Complete quest", AutomationSystem.TaskType.COMPLETE_QUEST],
-		["Search loot", AutomationSystem.TaskType.SEARCH_LOOT],
-		["Sell excess loot", AutomationSystem.TaskType.SELL_EXCESS_LOOT],
-		["Interact / buy pulse", AutomationSystem.TaskType.INTERACT],
-	]:
-		_opt_automation_task.add_item(pair[0] as String)
-		_opt_automation_task.set_item_metadata(_opt_automation_task.item_count - 1, pair[1] as int)
-	if _option_popup_theme != null:
-		_opt_automation_task.get_popup().theme = _option_popup_theme
-	elif theme != null:
-		_opt_automation_task.get_popup().theme = _build_option_popup_theme(theme as Theme)
-	_wire_option_button_popup(_opt_automation_task)
-	if _opt_automation_task.item_count > 0:
-		_opt_automation_task.select(0)
-	row_pick.add_child(_opt_automation_task)
-	v.add_child(row_pick)
-	var row_preset := HBoxContainer.new()
-	row_preset.add_theme_constant_override("separation", 8)
-	var lbl_preset := Label.new()
-	lbl_preset.text = "Templates:"
-	row_preset.add_child(lbl_preset)
-	_opt_automation_preset = OptionButton.new()
-	_opt_automation_preset.custom_minimum_size = Vector2(260, 0)
-	_opt_automation_preset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for row in [
-		["— choose template —", 0],
-		["Melee: simulated hunt grind", 1],
-		["Follow backbone", 2],
-		["Follow + reactive support thresholds", 3],
-		["Vendor sell (merchant pipeline)", 4],
-		["Complete tracked quest", 5],
-		["Find scrap sample in bag", 6],
-	]:
-		var title: String = row[0] as String
-		var preset_meta: int = int(row[1])
-		_opt_automation_preset.add_item(title)
-		_opt_automation_preset.set_item_metadata(_opt_automation_preset.item_count - 1, preset_meta)
-	if _option_popup_theme != null:
-		_opt_automation_preset.get_popup().theme = _option_popup_theme
-	elif theme != null:
-		_opt_automation_preset.get_popup().theme = _build_option_popup_theme(theme as Theme)
-	_wire_option_button_popup(_opt_automation_preset)
-	_btn_automation_preset_apply = Button.new()
-	_btn_automation_preset_apply.text = "Apply template"
-	row_preset.add_child(_opt_automation_preset)
-	row_preset.add_child(_btn_automation_preset_apply)
-	v.add_child(row_preset)
-	var row_actions := HBoxContainer.new()
-	row_actions.add_theme_constant_override("separation", 8)
-	var btn_add := Button.new()
-	btn_add.text = "Add to queue"
-	btn_add.pressed.connect(_on_automation_add_to_queue)
-	var btn_begin := Button.new()
-	btn_begin.text = "Begin automation"
-	btn_begin.pressed.connect(_on_automation_begin_pressed)
-	var btn_clear := Button.new()
-	btn_clear.text = "Clear queue"
-	btn_clear.pressed.connect(_on_automation_clear_queue_pressed)
-	row_actions.add_child(btn_add)
-	row_actions.add_child(btn_begin)
-	row_actions.add_child(btn_clear)
-	v.add_child(row_actions)
-	_automation_follow_block = VBoxContainer.new()
-	_automation_follow_block.visible = false
-	_automation_follow_block.add_theme_constant_override("separation", 6)
-	var lbl_follow := Label.new()
-	lbl_follow.text = "Follow target (party):"
-	lbl_follow.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_automation_follow_block.add_child(lbl_follow)
-	var opt_follow := OptionButton.new()
-	opt_follow.custom_minimum_size = Vector2(200, 0)
-	opt_follow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if _option_popup_theme != null:
-		opt_follow.get_popup().theme = _option_popup_theme
-	elif theme != null:
-		opt_follow.get_popup().theme = _build_option_popup_theme(theme as Theme)
-	_wire_option_button_popup(opt_follow)
-	_opt_follow_target = opt_follow
-	_automation_follow_block.add_child(opt_follow)
-	v.add_child(_automation_follow_block)
-	margin.add_child(v)
-	var automation_scroll := ScrollContainer.new()
-	automation_scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
-	automation_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	automation_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	automation_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	automation_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	automation_scroll.add_child(margin)
-	_d_automation_host.add_child(automation_scroll)
-	if prev_scroll > 0:
-		automation_scroll.scroll_vertical = prev_scroll
-	if _opt_automation_task != null:
-		_opt_automation_task.item_selected.connect(_on_automation_task_selected)
-	if _btn_automation_preset_apply != null:
-		_btn_automation_preset_apply.pressed.connect(_on_automation_apply_preset_pressed)
-	_refresh_follow_target_options()
-	_refresh_automation_follow_visibility()
-	_refresh_automation_context_label()
-	_sync_automation_preemption_checkbox()
-	if _automation != null:
-		_automation.set_dispatch_held(_current_runner_id, _chk_automation_queue_hold.button_pressed)
+	margin.add_child(hint)
+	_d_automation_host.add_child(margin)
 
 
-func _drafting_automation_character_id() -> StringName:
-	return _resolve_runner_to_character_id(_current_runner_id)
+func _bb_selected_character_id() -> StringName:
+	if _selection_portrait_source != "world" or _selection_world_kind != "actor":
+		return &""
+	return _selection_world_id
 
 
 func _automation_ui_log_character_id() -> StringName:
-	var cid: StringName = _drafting_automation_character_id()
+	if _focus_character_id != &"":
+		return _focus_character_id
+	return _current_runner_id
+
+
+func _on_automation_follow_pressed() -> void:
+	_issue_party_command(AutomationSystem.TaskType.FOLLOW_CHARACTER)
+
+
+func _on_automation_assist_pressed() -> void:
+	_issue_party_command(AutomationSystem.TaskType.ASSIST_COMBAT)
+
+
+func _issue_party_command(task_type: int) -> void:
+	if _automation == null:
+		return
+	var cid: StringName = _focus_character_id
 	if cid == &"":
-		cid = _focus_character_id
-	return cid
-
-
-func _get_automation_task_type_from_ui() -> int:
-	if _opt_automation_task == null:
-		return AutomationSystem.TaskType.IDLE
-	var i: int = _opt_automation_task.selected
-	if i < 0:
-		return AutomationSystem.TaskType.IDLE
-	var m: Variant = _opt_automation_task.get_item_metadata(i)
-	return int(m) if m != null else AutomationSystem.TaskType.IDLE
-
-
-func _refresh_automation_follow_visibility() -> void:
-	if _automation_follow_block == null or _opt_automation_task == null:
+		_append_command_feed(
+			"[ui] Control a character, then press Follow or Assist.",
+			_automation_ui_log_character_id(),
+		)
 		return
-	var tt: int = _get_automation_task_type_from_ui()
-	_automation_follow_block.visible = tt == AutomationSystem.TaskType.FOLLOW_CHARACTER
-
-
-func _on_automation_task_selected(_idx: int) -> void:
-	_refresh_automation_follow_visibility()
-
-
-func _resolve_follow_target_for_task() -> StringName:
-	var self_cid: StringName = _drafting_automation_character_id()
-	if _opt_follow_target != null and _opt_follow_target.item_count > 0:
-		var sel_idx: int = clampi(_opt_follow_target.selected, 0, _opt_follow_target.item_count - 1)
-		var meta: Variant = _opt_follow_target.get_item_metadata(sel_idx)
-		if meta != null:
-			var oid: StringName = StringName(str(meta))
-			if oid != &"" and oid != self_cid:
-				return oid
-	if _selection_portrait_source == "world" and _selection_world_kind == "actor":
-		var tid: StringName = _selection_world_id
-		if tid != &"" and tid != self_cid:
-			return tid
-	return &""
-
-
-func _resolve_assist_ally_for_task() -> StringName:
-	var self_cid: StringName = _drafting_automation_character_id()
-	if _selection_portrait_source == "world" and _selection_world_kind == "actor":
-		var tid: StringName = _selection_world_id
-		if tid != &"" and tid != self_cid:
-			return tid
-	return &""
-
-
-func _on_automation_add_to_queue() -> void:
-	if _automation == null:
+	var leader: StringName = _bb_selected_character_id()
+	if leader == &"":
+		_append_command_feed(
+			"[ui] Select a character in Panel B.b, then press Follow or Assist.",
+			cid,
+		)
 		return
-	var tt: int = _get_automation_task_type_from_ui()
+	if leader == cid:
+		_append_command_feed(
+			"[ui] Select a different character in Panel B.b.",
+			cid,
+		)
+		return
+	_current_runner_id = cid
+	_automation.ensure_runner(cid)
+	_automation.clear_queue(cid)
+	_automation.set_dispatch_held(cid, false)
 	var t := AutomationSystem.AutomationTask.new()
-	t.type = tt
-	t.label = "ui_%s" % str(tt)
+	t.type = task_type
 	t.interruptible = true
-	match tt:
-		AutomationSystem.TaskType.HUNT:
-			var hunt_cid: StringName = _drafting_automation_character_id()
-			var hctx: Dictionary = _attack_context_for(hunt_cid)
-			var hm: String = str(hctx.get("mode", "none"))
-			if hm in ["none", "casting_no_spell", "casting_support"]:
-				_append_command_feed(
-					"[ui] Hunt needs a melee, missile, or offensive spell setup (weapon + bolt selected).",
-					_automation_ui_log_character_id(),
-				)
-				return
-			t.priority = 2
-			t.data["hunt_kills_target"] = 1
-		AutomationSystem.TaskType.FOLLOW_CHARACTER:
-			var target_id: StringName = _resolve_follow_target_for_task()
-			if target_id == &"":
-				_append_command_feed(
-					"[ui] Follow needs another character — select one in the world (B.b) or the party dropdown.",
-					_automation_ui_log_character_id(),
-				)
-				return
-			t.priority = 2
-			t.label = "follow:%s" % String(target_id)
-			t.data["target_character_id"] = target_id
-		AutomationSystem.TaskType.ASSIST_COMBAT:
-			var ally: StringName = _resolve_assist_ally_for_task()
-			if ally == &"":
-				_append_command_feed(
-					"[ui] Assist combat needs an ally — select another party character in the world (B.b).",
-					_automation_ui_log_character_id(),
-				)
-				return
-			t.priority = 3
-			t.label = "assist:%s" % String(ally)
-			t.data["ally_character_id"] = ally
-		AutomationSystem.TaskType.COMPLETE_QUEST:
-			var qid_cq: StringName = _first_active_quest_id_or_default()
-			t.priority = 2
-			t.label = "quest:%s" % String(qid_cq)
-			t.data["quest_id"] = String(qid_cq)
-			t.data["use_external_completion"] = true
-		AutomationSystem.TaskType.SEARCH_LOOT:
-			t.priority = 2
-			t.label = "loot:scrap_probe"
-			t.data["loot_filter"] = {"item_id": StringName(&"scrap")}
-			t.data["use_external_completion"] = true
-		AutomationSystem.TaskType.SELL_EXCESS_LOOT:
-			t.priority = 4
-			t.label = "sell_vendor"
-			t.data["merchant_id"] = "default_merchant"
-			t.data["merchant_pipeline"] = true
-			t.data["use_external_completion"] = true
-		AutomationSystem.TaskType.INTERACT:
-			t.priority = 4
-			t.label = "buy:scrap"
-			t.data["merchant_id"] = "default_merchant"
-			t.data["merchant_buy_item_id"] = "scrap"
-			t.data["merchant_buy_qty"] = 1
-			t.data["use_external_completion"] = true
-		_:
-			t.data["sim_ticks"] = 2
-	_automation.enqueue_for(_current_runner_id, t)
-	_append_command_feed(
-		"[ui] Queued %s for runner %s" % [_automation_task_name(tt), String(_current_runner_id)],
-		_automation_ui_log_character_id(),
-	)
-
-
-func _on_automation_begin_pressed() -> void:
-	if _automation == null:
-		return
-	_automation.set_dispatch_held(_current_runner_id, false)
-	if _chk_automation_queue_hold != null:
-		_chk_automation_queue_hold.set_block_signals(true)
-		_chk_automation_queue_hold.button_pressed = false
-		_chk_automation_queue_hold.set_block_signals(false)
-	_append_command_feed(
-		"[ui] Automation dispatch started for runner %s." % String(_current_runner_id),
-		_automation_ui_log_character_id(),
-	)
-
-
-func _on_automation_queue_hold_toggled(pressed: bool) -> void:
-	if _automation == null:
-		return
-	_automation.set_dispatch_held(_current_runner_id, pressed)
+	t.priority = 1
+	if task_type == AutomationSystem.TaskType.FOLLOW_CHARACTER:
+		t.label = "follow %s" % _character_label(leader)
+		t.data["target_character_id"] = leader
+		_append_command_feed(
+			"[ui] %s will follow %s." % [_character_label(cid), _character_label(leader)],
+			cid,
+		)
+	else:
+		t.label = "assist %s" % _character_label(leader)
+		t.data["ally_character_id"] = leader
+		_append_command_feed(
+			(
+				"[ui] %s will assist %s. They fight beside that character and heal them when they know Heal."
+				% [_character_label(cid), _character_label(leader)]
+			),
+			cid,
+		)
+	_automation.enqueue_for(cid, t)
+	_refresh_automation_context_label()
 
 
 func _on_automation_clear_queue_pressed() -> void:
 	if _automation == null:
 		return
-	_automation.clear_queue(_current_runner_id)
+	var cid: StringName = _focus_character_id
+	if cid == &"":
+		cid = _current_runner_id
+	_automation.clear_queue(cid)
 	_append_command_feed(
-		"[ui] Cleared automation queue for %s." % String(_current_runner_id),
-		_automation_ui_log_character_id(),
+		"[ui] Stopped automation for %s." % _character_label(cid),
+		cid,
 	)
+	_refresh_automation_context_label()
 
 
 func _refresh_automation_context_label() -> void:
-	if _lbl_automation_context == null:
+	if _automation_status == null:
 		return
 	var lines: PackedStringArray = PackedStringArray()
-	lines.append("Runner (Panel E): %s" % String(_current_runner_id))
-	var self_cid: StringName = _drafting_automation_character_id()
-	if self_cid != &"":
-		lines.append("World body for runner: %s" % String(self_cid))
-	if (
-		_selection_portrait_source == "world"
-		and _selection_world_kind == "actor"
-		and _selection_world_id != &""
-	):
-		var nm: String = String(_selection_world_id)
-		if _registry != null:
-			var dres: Resource = _registry.get_character(_selection_world_id)
-			if dres != null:
-				nm = str(dres.user_name)
-		lines.append(
-			"B.b: %s (%s) — used for Follow / Assist target" % [nm, String(_selection_world_id)]
-		)
-	elif _selection_portrait_source == "world" and _selection_world_kind == "enemy":
-		lines.append("B.b: enemy — not valid as Follow / Assist ally")
-	else:
-		lines.append("B.b: select a party character in the world for Follow / Assist")
-	_lbl_automation_context.text = "\n".join(lines)
-
-
-func _sync_automation_hold_checkbox() -> void:
-	if _chk_automation_queue_hold == null or _automation == null:
-		return
-	_chk_automation_queue_hold.set_block_signals(true)
-	_chk_automation_queue_hold.button_pressed = _automation.is_dispatch_held(_current_runner_id)
-	_chk_automation_queue_hold.set_block_signals(false)
+	var you := "none"
+	if _focus_character_id != &"":
+		you = _character_label(_focus_character_id)
+	lines.append("You control: %s" % you)
+	var bb_id: StringName = _bb_selected_character_id()
+	var bb := "none"
+	if bb_id != &"":
+		bb = _character_label(bb_id)
+	elif _selection_portrait_source == "world" and _selection_world_kind != "none":
+		bb = "not a character"
+	lines.append("Panel B.b: %s" % bb)
+	var any_order := false
+	if _registry != null and _registry.has_method("list_character_ids"):
+		for raw in _registry.list_character_ids():
+			var oid := StringName(str(raw))
+			var assignment: String = _automation_assignment_label(oid)
+			if assignment == "none":
+				continue
+			any_order = true
+			lines.append("%s — %s" % [_character_label(oid), assignment])
+	if not any_order:
+		lines.append("No follow or assist orders.")
+	_automation_status.text = "\n".join(lines)
 
 
 func _sync_automation_to_panel_b_selection() -> void:
-	if _focus_character_id == &"":
-		return
-	_sync_runner_dropdown_to_id(_focus_character_id)
+	_bind_automation_runner_to_focus()
 
 
-func _sync_runner_dropdown_to_id(cid: StringName) -> void:
-	if cid == &"":
-		return
-	_current_runner_id = cid
-	if _automation != null:
-		_automation.ensure_runner(cid)
-	_automation_runner_select.set_block_signals(true)
-	var found: bool = false
-	for i in range(_automation_runner_select.item_count):
-		var m: Variant = _automation_runner_select.get_item_metadata(i)
-		if StringName(str(m)) == cid:
-			_automation_runner_select.select(i)
-			found = true
-			break
-	if not found:
-		_automation_runner_select.select(maxi(0, _automation_runner_select.item_count - 1))
-	_automation_runner_select.set_block_signals(false)
-	_refresh_automation_panel()
-	_refresh_follow_target_options()
-	_refresh_automation_follow_visibility()
+func _bind_automation_runner_to_focus() -> void:
+	if _focus_character_id != &"":
+		_current_runner_id = _focus_character_id
+		if _automation != null:
+			_automation.ensure_runner(_focus_character_id)
+	_refresh_automation_context_label()
+
+
+func _on_automation_runner_queue_changed(_runner_id: StringName) -> void:
+	_refresh_automation_context_label()
+
+
+func _on_automation_queue_changed() -> void:
+	_refresh_automation_context_label()
 
 
 func _on_party_add_pressed(slot_index: int) -> void:
@@ -4161,12 +4294,16 @@ func _show_selection_context_menu_at(global_position: Vector2) -> void:
 				if atk_ix_a >= 0:
 					pm.set_item_disabled(atk_ix_a, not can_cast_a or cast_busy_a)
 				added += 1
+		if _selection_world_kind == "npc":
+			pm.add_item("Talk", _SEL_CTX_TALK)
+			added += 1
 		if _selection_world_kind == "corpse":
 			pm.add_item("Loot corpse", _SEL_CTX_LOOT)
 			added += 1
 		if _selection_world_kind == "merchant":
+			pm.add_item("Talk / trade", _SEL_CTX_TALK)
 			pm.add_item("Trade", _SEL_CTX_TRADE)
-			added += 1
+			added += 2
 	if added <= 0:
 		return
 	pm.position = Vector2i(global_position)
@@ -4190,6 +4327,9 @@ func _on_selection_actions_id_pressed(menu_id: int) -> void:
 			_open_corpse_loot_dialog(_selection_world_id)
 		_SEL_CTX_TRADE:
 			_on_bc_trade_pressed()
+		_SEL_CTX_TALK:
+			if _selection_world_node is Node2D:
+				_talk_to_npc_node(_selection_world_node as Node2D)
 
 
 func _open_corpse_loot_dialog(corpse_id: StringName) -> void:
@@ -4490,6 +4630,7 @@ func try_read_scroll_from_bag(bag_index: int) -> void:
 func _on_equipment_changed_for_b_panels(character_id: StringName) -> void:
 	if character_id == _focus_character_id:
 		_refresh_panel_b_auxiliary()
+	_sync_world_actor_weapon_visuals()
 
 
 func _on_party_card_pressed(slot_index: int) -> void:
@@ -4503,15 +4644,16 @@ func _on_party_card_pressed(slot_index: int) -> void:
 	if not card.has_method("is_filled") or not card.is_filled():
 		_sync_selection_visual_only()
 		return
+	_stash_visible_character_poses()
 	_focus_character_id = card.get_character_id()
 	if _inventory_panel != null and _inventory_panel.has_method("switch_character"):
 		_inventory_panel.switch_character(_focus_character_id)
 	_sync_selection_visual_only()
-	_sync_runner_dropdown_to_id(_focus_character_id)
+	_bind_automation_runner_to_focus()
 	_rebuild_progression_panels()
 	_refresh_hud_vitals()
 	_refresh_login_button_states()
-	_apply_world_control_focus()
+	_ensure_view_map_for_focus()
 	_refresh_panel_b_auxiliary()
 	_append_command_feed("[ui] Panel B → %s" % String(_focus_character_id))
 	_refresh_feed_labels()
@@ -4536,386 +4678,6 @@ func _sync_selection_visual_only() -> void:
 			c.set_selected(j == _selected_card_slot)
 
 
-func _populate_runner_options() -> void:
-	_automation_runner_select.set_block_signals(true)
-	_option_button_clear_all(_automation_runner_select)
-	if _registry != null and _registry.has_method("list_character_ids"):
-		for cid in _registry.list_character_ids():
-			_automation_runner_select.add_item("Char: %s" % String(cid))
-			_automation_runner_select.set_item_metadata(
-				_automation_runner_select.item_count - 1, cid
-			)
-	if _group_system != null and _group_system.has_method("list_group_ids"):
-		for gid in _group_system.list_group_ids():
-			_automation_runner_select.add_item("Group: %s" % String(gid))
-			(
-				_automation_runner_select
-				. set_item_metadata(
-					_automation_runner_select.item_count - 1,
-					AutomationSystem.group_runner_id(gid),
-				)
-			)
-	_automation_runner_select.add_item("Default runner")
-	_automation_runner_select.set_item_metadata(
-		_automation_runner_select.item_count - 1, &"default"
-	)
-	_automation_runner_select.set_block_signals(false)
-	if _focus_character_id != &"":
-		_sync_runner_dropdown_to_id(_focus_character_id)
-	elif _automation_runner_select.item_count > 0:
-		_automation_runner_select.set_block_signals(true)
-		_automation_runner_select.select(0)
-		var m0: Variant = _automation_runner_select.get_item_metadata(0)
-		if m0 is StringName:
-			_current_runner_id = m0
-		elif m0 is String:
-			_current_runner_id = StringName(m0)
-		else:
-			_current_runner_id = &"default"
-		if _automation != null:
-			_automation.ensure_runner(_current_runner_id)
-		_automation_runner_select.set_block_signals(false)
-		_refresh_automation_panel()
-
-
-func _on_automation_runner_selected(index: int) -> void:
-	var meta: Variant = _automation_runner_select.get_item_metadata(index)
-	if meta is StringName:
-		_current_runner_id = meta
-	elif meta is String:
-		_current_runner_id = StringName(meta)
-	else:
-		_current_runner_id = &"default"
-	if _automation != null:
-		_automation.ensure_runner(_current_runner_id)
-	_refresh_automation_panel()
-	_refresh_follow_target_options()
-	_refresh_automation_follow_visibility()
-
-
-func _on_automation_runner_queue_changed(runner_id: StringName) -> void:
-	if runner_id == _current_runner_id:
-		_refresh_automation_panel()
-
-
-func _on_automation_queue_changed() -> void:
-	_refresh_automation_status()
-	_refresh_automation_panel()
-
-
-func _on_automation_queue_reorder(from_index: int, to_index: int) -> void:
-	if _automation == null:
-		return
-	if from_index == to_index:
-		_refresh_automation_panel()
-		return
-	_automation.reorder_queue_relative(_current_runner_id, from_index, to_index)
-	_refresh_automation_panel()
-
-
-func _on_automation_queue_continuous_toggled(pressed: bool, task_id: int) -> void:
-	if _automation == null:
-		return
-	_automation.set_queue_task_continuous(_current_runner_id, task_id, pressed)
-
-
-func _on_automation_queue_preemption_toggled(pressed: bool) -> void:
-	if _automation == null:
-		return
-	_automation.queue_preempts_lower_priority_active = pressed
-
-
-func _on_automation_queue_priority_changed(value: float, task_id: int) -> void:
-	if _automation == null:
-		return
-	_automation.set_task_priority_by_task_id(_current_runner_id, task_id, int(round(value)))
-
-
-func _on_automation_queue_interruptible_toggled(pressed: bool, task_id: int) -> void:
-	if _automation == null:
-		return
-	_automation.set_task_interruptible_by_task_id(_current_runner_id, task_id, pressed)
-
-
-func _on_automation_apply_preset_pressed() -> void:
-	if _automation == null or _opt_automation_preset == null:
-		return
-	var idx := clampi(_opt_automation_preset.selected, 0, _opt_automation_preset.item_count - 1)
-	var preset_id: int = int(_opt_automation_preset.get_item_metadata(idx))
-	if preset_id < 1:
-		_append_command_feed(
-			"[ui] Choose a template row other than the placeholder.",
-			_automation_ui_log_character_id()
-		)
-		return
-	_automation.clear_queue(_current_runner_id)
-	match preset_id:
-		1:
-			var h := AutomationSystem.AutomationTask.new()
-			h.type = AutomationSystem.TaskType.HUNT
-			h.priority = 5
-			h.continuous = true
-			h.interruptible = true
-			h.label = "preset:sim_hunt"
-			h.data["sim_only"] = true
-			h.data["sim_ticks"] = 2
-			_automation.enqueue_for(_current_runner_id, h)
-			_append_command_feed(
-				"[ui] Preset: simulated hunt grind queued.", _automation_ui_log_character_id()
-			)
-		2:
-			var ptid: StringName = _resolve_follow_target_for_task()
-			if ptid == &"":
-				_append_command_feed(
-					"[ui] Follow preset needs a follow target — pick a roster ally or select B.b elsewhere.",
-					_automation_ui_log_character_id(),
-				)
-				return
-			var f := AutomationSystem.AutomationTask.new()
-			f.type = AutomationSystem.TaskType.FOLLOW_CHARACTER
-			f.priority = 3
-			f.interruptible = true
-			f.label = "preset:follow:%s" % String(ptid)
-			f.data["target_character_id"] = ptid
-			_automation.enqueue_for(_current_runner_id, f)
-			_append_command_feed(
-				"[ui] Preset: follow backbone queued.", _automation_ui_log_character_id()
-			)
-		3:
-			var self_c: StringName = _drafting_automation_character_id()
-			var ally: StringName = _resolve_assist_ally_for_task()
-			var follow_id: StringName = _resolve_follow_target_for_task()
-			if self_c == &"" or ally == &"":
-				_append_command_feed(
-					"[ui] Reactive support preset needs this runner mapped to a logged-in character and an ally picked (B.b).",
-					_automation_ui_log_character_id(),
-				)
-				return
-			if follow_id == &"":
-				follow_id = ally
-			var rp := AutomationSupportProfile.new()
-			rp.supporter_character_id = self_c
-			rp.ally_character_ids = PackedStringArray([ally])
-			_support_profiles_runtime.append(rp)
-			var f2 := AutomationSystem.AutomationTask.new()
-			f2.type = AutomationSystem.TaskType.FOLLOW_CHARACTER
-			f2.priority = 3
-			f2.interruptible = true
-			f2.label = "preset:follow+rprof:%s" % String(ally)
-			f2.data["target_character_id"] = follow_id
-			_automation.enqueue_for(_current_runner_id, f2)
-			_append_command_feed(
-				"[ui] Preset: follow backbone + vitality monitor queued (ally %s)." % String(ally),
-				_automation_ui_log_character_id(),
-			)
-		4:
-			var s := AutomationSystem.AutomationTask.new()
-			s.type = AutomationSystem.TaskType.SELL_EXCESS_LOOT
-			s.priority = 4
-			s.interruptible = true
-			s.label = "preset:vendor_sell"
-			s.data["merchant_id"] = "default_merchant"
-			s.data["merchant_pipeline"] = true
-			s.data["use_external_completion"] = true
-			_automation.enqueue_for(_current_runner_id, s)
-			_append_command_feed(
-				"[ui] Preset: vendor sell pipeline queued.", _automation_ui_log_character_id()
-			)
-		5:
-			var cqid := _first_active_quest_id_or_default()
-			var cq := AutomationSystem.AutomationTask.new()
-			cq.type = AutomationSystem.TaskType.COMPLETE_QUEST
-			cq.priority = 2
-			cq.interruptible = true
-			cq.label = "preset:quest:%s" % String(cqid)
-			cq.data["quest_id"] = String(cqid)
-			cq.data["use_external_completion"] = true
-			_automation.enqueue_for(_current_runner_id, cq)
-			_append_command_feed(
-				"[ui] Preset: tracked quest watcher queued (%s)." % String(cqid),
-				_automation_ui_log_character_id()
-			)
-		6:
-			var sl := AutomationSystem.AutomationTask.new()
-			sl.type = AutomationSystem.TaskType.SEARCH_LOOT
-			sl.priority = 2
-			sl.interruptible = true
-			sl.label = "preset:loot_scrap"
-			sl.data["loot_filter"] = {"item_id": StringName(&"scrap")}
-			sl.data["use_external_completion"] = true
-			_automation.enqueue_for(_current_runner_id, sl)
-			_append_command_feed(
-				"[ui] Preset: scrap loot probe queued.", _automation_ui_log_character_id()
-			)
-		_:
-			pass
-	_refresh_automation_panel()
-
-
-func _on_automation_interrupt_pressed() -> void:
-	if _automation == null:
-		return
-	_automation.interrupt_active(_current_runner_id)
-
-
-func _on_automation_resume_pressed() -> void:
-	if _automation == null:
-		return
-	_automation.resume_suspended(_current_runner_id)
-
-
-func _refresh_automation_status() -> void:
-	if _automation == null:
-		_automation_status.text = "Summary: (no automation system)"
-		return
-	var ids: PackedStringArray = _automation.list_runner_ids()
-	var busy: int = 0
-	for rid in ids:
-		if _automation.get_active_task_for(rid) != null:
-			busy += 1
-	_automation_status.text = "Summary: %d runner(s), %d active" % [ids.size(), busy]
-
-
-func _refresh_automation_panel() -> void:
-	if _automation == null:
-		_automation_active.text = "—"
-		for c in _automation_queue_host.get_children():
-			c.queue_free()
-		_automation_previous.clear()
-		_automation_status_log.clear()
-		return
-	var active: Variant = _automation.get_active_task_for(_current_runner_id)
-	if active != null and active is AutomationSystem.AutomationTask:
-		var at: AutomationSystem.AutomationTask = active as AutomationSystem.AutomationTask
-		_automation_active.text = (
-			"[b]%s[/b]  prio=%d  int=%s  id=%d\n[i]%s[/i]"
-			% [
-				_automation_task_name(at.type),
-				at.priority,
-				"y" if at.interruptible else "n",
-				at.task_id,
-				at.label,
-			]
-		)
-	else:
-		var susp: Array = _automation.get_suspended_snapshot_for(_current_runner_id)
-		if not susp.is_empty():
-			var t: AutomationSystem.AutomationTask = (
-				susp[susp.size() - 1] as AutomationSystem.AutomationTask
-			)
-			_automation_active.text = "(none active; last suspended: [i]%s[/i])" % t.label
-		else:
-			_automation_active.text = "—"
-
-	for c in _automation_queue_host.get_children():
-		c.queue_free()
-	var q: Array = _automation.get_queue_snapshot_for(_current_runner_id)
-	var qi: int = 0
-	for tq in q:
-		if tq is AutomationSystem.AutomationTask:
-			var qt: AutomationSystem.AutomationTask = tq as AutomationSystem.AutomationTask
-			var row := HBoxContainer.new()
-			row.set_script(_AutomationQueueRowScr)
-			row.row_index = qi
-			row.add_theme_constant_override("separation", 6)
-			row.custom_minimum_size.y = 28
-			var prio_box := SpinBox.new()
-			prio_box.custom_minimum_size = Vector2(74, 0)
-			prio_box.min_value = -32
-			prio_box.max_value = 64
-			prio_box.step = 1
-			prio_box.rounded = true
-			prio_box.allow_lesser = true
-			prio_box.allow_greater = true
-			prio_box.set_block_signals(true)
-			prio_box.value = float(qt.priority)
-			prio_box.set_block_signals(false)
-			var tid_prio: int = qt.task_id
-			prio_box.value_changed.connect(_on_automation_queue_priority_changed.bind(tid_prio))
-			var chk_int := CheckBox.new()
-			chk_int.text = "Int"
-			chk_int.tooltip_text = "Interruptible (eligible for preempt / reactive interrupts)."
-			chk_int.focus_mode = Control.FOCUS_NONE
-			chk_int.set_block_signals(true)
-			chk_int.button_pressed = qt.interruptible
-			chk_int.set_block_signals(false)
-			var tid_intr: int = qt.task_id
-			chk_int.toggled.connect(_on_automation_queue_interruptible_toggled.bind(tid_intr))
-			var chk_loop := CheckBox.new()
-			chk_loop.text = "Loop"
-			chk_loop.tooltip_text = "When checked, this task is queued again after it completes successfully."
-			chk_loop.focus_mode = Control.FOCUS_NONE
-			chk_loop.set_block_signals(true)
-			chk_loop.button_pressed = qt.continuous
-			chk_loop.set_block_signals(false)
-			var tid_loop: int = qt.task_id
-			chk_loop.toggled.connect(_on_automation_queue_continuous_toggled.bind(tid_loop))
-			var lbl_q := Label.new()
-			lbl_q.set_script(_AutomationQueueTaskLabelScr)
-			lbl_q.row_index = qi
-			lbl_q.text = "%s  %s" % [_automation_task_name(qt.type), qt.label]
-			lbl_q.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			lbl_q.mouse_default_cursor_shape = Control.CURSOR_MOVE
-			row.add_child(prio_box)
-			row.add_child(chk_int)
-			row.add_child(chk_loop)
-			row.add_child(lbl_q)
-			_automation_queue_host.add_child(row)
-			qi += 1
-
-	_automation_previous.clear()
-	var prev: Array = _automation.get_previous_tasks_for(_current_runner_id)
-	for i in range(prev.size() - 1, -1, -1):
-		var row: Dictionary = prev[i] as Dictionary
-		var ok: bool = bool(row.get("success", false))
-		var lbl: String = str(row.get("label", ""))
-		var typ: int = int(row.get("type", 0))
-		_automation_previous.add_item(
-			"%s  %s  %s" % ["ok" if ok else "x", _automation_task_name(typ), lbl]
-		)
-
-	_automation_status_log.clear()
-	for line in _automation.get_status_messages_for(_current_runner_id):
-		_automation_status_log.add_item(line)
-
-	_refresh_automation_context_label()
-	_sync_automation_hold_checkbox()
-
-
-func _automation_task_name(task_type: int) -> String:
-	match task_type:
-		AutomationSystem.TaskType.IDLE:
-			return "IDLE"
-		AutomationSystem.TaskType.MOVE_TO:
-			return "MOVE_TO"
-		AutomationSystem.TaskType.INTERACT:
-			return "INTERACT"
-		AutomationSystem.TaskType.WAIT:
-			return "WAIT"
-		AutomationSystem.TaskType.NAVIGATE_MAP:
-			return "NAV_MAP"
-		AutomationSystem.TaskType.USE_PORTAL:
-			return "PORTAL"
-		AutomationSystem.TaskType.HUNT:
-			return "HUNT"
-		AutomationSystem.TaskType.SEARCH_LOOT:
-			return "LOOT"
-		AutomationSystem.TaskType.COMPLETE_QUEST:
-			return "QUEST"
-		AutomationSystem.TaskType.SELL_EXCESS_LOOT:
-			return "SELL"
-		AutomationSystem.TaskType.SHARE_LOOT_GROUP:
-			return "SHARE"
-		AutomationSystem.TaskType.SUPPORT_ALLY:
-			return "SUPPORT"
-		AutomationSystem.TaskType.FOLLOW_CHARACTER:
-			return "FOLLOW"
-		AutomationSystem.TaskType.ASSIST_COMBAT:
-			return "ASSIST"
-		_:
-			return "UNKNOWN"
-
-
 func _container_local_to_world_2d(container_local: Vector2) -> Vector2:
 	if _world_viewport == null or _world_viewport_container == null:
 		return Vector2.ZERO
@@ -4936,6 +4698,7 @@ func _on_world_viewport_container_gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			var world_pr: Vector2 = _container_local_to_world_2d(mb.position)
 			_pick_world_at_world_pos(world_pr)
+			## Always open the selection context menu (Talk is a menu item — not direct talk).
 			_show_selection_context_menu_at(mb.global_position)
 			_world_viewport_container.accept_event()
 			return
@@ -4962,59 +4725,86 @@ func _apply_focus_camera_zoom_wheel(zoom_in: bool) -> void:
 
 
 func _pick_world_at_world_pos(world_p: Vector2) -> void:
-	var pick_r2: float = float(GameConstants.TILE_SIZE_PX * GameConstants.TILE_SIZE_PX)
+	var pick_r2: float = _WORLD_PICK_RADIUS_PX * _WORLD_PICK_RADIUS_PX
 	var best_node: Node2D = null
 	var best_d2: float = INF
 	var best_kind: String = "none"
 	var best_id: StringName = &""
-	for cid in _world_actor_by_id.keys():
-		var n: Node = _world_actor_by_id[cid]
-		if n is Node2D:
-			if not _world_viewport.is_ancestor_of(n):
-				continue
-			var d2: float = world_p.distance_squared_to((n as Node2D).global_position)
-			if d2 < best_d2:
-				best_d2 = d2
-				best_node = n as Node2D
-				best_kind = "actor"
-				best_id = cid
-	for en in get_tree().get_nodes_in_group(&"combat_enemies"):
-		if not (en is Node2D):
+	## Pass 1: NPCs/merchants win inside the pick radius so Mara is easy to left-click select.
+	for np in get_tree().get_nodes_in_group(&"world_npcs"):
+		if not (np is Node2D):
 			continue
-		var e2d: Node2D = en as Node2D
-		if not _world_viewport.is_ancestor_of(e2d):
+		var n2d: Node2D = np as Node2D
+		if not _world_viewport.is_ancestor_of(n2d):
 			continue
-		var d2e: float = world_p.distance_squared_to(e2d.global_position)
-		if d2e < best_d2:
-			best_d2 = d2e
-			best_node = e2d
-			best_kind = "enemy"
-			best_id = StringName(str(e2d.get_instance_id()))
-	for co in get_tree().get_nodes_in_group(&"loot_corpses"):
-		if not (co is Node2D):
+		var d2n: float = world_p.distance_squared_to(n2d.global_position)
+		if d2n > pick_r2 or d2n >= best_d2:
 			continue
-		var c2d: Node2D = co as Node2D
-		if not _world_viewport.is_ancestor_of(c2d):
-			continue
-		var d2c: float = world_p.distance_squared_to(c2d.global_position)
-		if d2c < best_d2:
-			best_d2 = d2c
-			best_node = c2d
-			best_kind = "corpse"
-			best_id = c2d.get_meta("corpse_id", &"") as StringName
+		best_d2 = d2n
+		best_node = n2d
+		if n2d.is_in_group(&"world_merchants"):
+			best_kind = "merchant"
+			best_id = n2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+		else:
+			best_kind = "npc"
+			best_id = n2d.get_meta("npc_id", &"") as StringName
 	for mo in get_tree().get_nodes_in_group(&"world_merchants"):
 		if not (mo is Node2D):
 			continue
 		var m2d: Node2D = mo as Node2D
 		if not _world_viewport.is_ancestor_of(m2d):
 			continue
+		if m2d.is_in_group(&"world_npcs"):
+			continue
 		var d2m: float = world_p.distance_squared_to(m2d.global_position)
-		if d2m < best_d2:
-			best_d2 = d2m
-			best_node = m2d
-			best_kind = "merchant"
-			best_id = m2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
-	if best_node == null or best_d2 > pick_r2:
+		if d2m > pick_r2 or d2m >= best_d2:
+			continue
+		best_d2 = d2m
+		best_node = m2d
+		best_kind = "merchant"
+		best_id = m2d.get_meta("merchant_id", _DEFAULT_MERCHANT_ID) as StringName
+	## Pass 2: enemies / corpses / party only when no NPC hit.
+	if best_node == null:
+		for en in get_tree().get_nodes_in_group(&"combat_enemies"):
+			if not (en is Node2D):
+				continue
+			var e2d: Node2D = en as Node2D
+			if not _world_viewport.is_ancestor_of(e2d):
+				continue
+			var d2e: float = world_p.distance_squared_to(e2d.global_position)
+			if d2e > pick_r2 or d2e >= best_d2:
+				continue
+			best_d2 = d2e
+			best_node = e2d
+			best_kind = "enemy"
+			best_id = StringName(str(e2d.get_instance_id()))
+		for co in get_tree().get_nodes_in_group(&"loot_corpses"):
+			if not (co is Node2D):
+				continue
+			var c2d: Node2D = co as Node2D
+			if not _world_viewport.is_ancestor_of(c2d):
+				continue
+			var d2c: float = world_p.distance_squared_to(c2d.global_position)
+			if d2c > pick_r2 or d2c >= best_d2:
+				continue
+			best_d2 = d2c
+			best_node = c2d
+			best_kind = "corpse"
+			best_id = c2d.get_meta("corpse_id", &"") as StringName
+		for cid in _world_actor_by_id.keys():
+			var n: Node = _world_actor_by_id[cid]
+			if not (n is Node2D):
+				continue
+			if not _world_viewport.is_ancestor_of(n):
+				continue
+			var d2: float = world_p.distance_squared_to((n as Node2D).global_position)
+			if d2 > pick_r2 or d2 >= best_d2:
+				continue
+			best_d2 = d2
+			best_node = n as Node2D
+			best_kind = "actor"
+			best_id = cid
+	if best_node == null:
 		_selection_world_kind = "none"
 		_selection_world_id = &""
 		_selection_world_node = null
@@ -5053,8 +4843,7 @@ func _on_inventory_panel_setup_completed() -> void:
 	_refresh_login_button_states()
 	_sync_world_actors()
 	_refresh_group_selector()
-	_populate_runner_options()
-	_refresh_follow_target_options()
+	_bind_automation_runner_to_focus()
 	_refresh_panel_b_auxiliary()
 	_refresh_feed_labels()
 
@@ -5072,14 +4861,9 @@ func _on_inventory_slot_selection_changed(selection: Dictionary) -> void:
 	_refresh_selection_portrait()
 
 
-func _deferred_sync_follow_dropdown_from_portrait() -> void:
-	_sync_follow_dropdown_selection_from_panel_b()
-
-
 func _refresh_selection_portrait() -> void:
 	if _bb_title == null or _bb_subtitle == null or _bb_portrait == null or _bb_fallback == null:
 		return
-	call_deferred(&"_deferred_sync_follow_dropdown_from_portrait")
 	call_deferred(&"_refresh_automation_context_label")
 	if _selection_portrait_source == "inventory" and not _selection_inventory_snapshot.is_empty():
 		var src: String = String(_selection_inventory_snapshot.get("source", ""))
@@ -5153,9 +4937,26 @@ func _refresh_selection_portrait() -> void:
 			_sync_ui_attack_to_selection()
 			_refresh_panel_b_auxiliary()
 			return
+		if _selection_world_kind == "npc":
+			var npc_name: String = str(
+				_selection_world_node.get_meta("display_name", String(_selection_world_id))
+			)
+			if npc_name.strip_edges().is_empty():
+				npc_name = String(_selection_world_id)
+			_bb_title.text = npc_name
+			_bb_subtitle.text = "NPC · %s" % String(_selection_world_id)
+			_bb_portrait.texture = null
+			_bb_fallback.color = Color(0.46, 0.32, 0.22, 1.0)
+			_bb_fallback.visible = true
+			_sync_ui_attack_to_selection()
+			_refresh_panel_b_auxiliary()
+			return
 		if _selection_world_kind == "merchant":
-			_bb_title.text = "Merchant"
-			_bb_subtitle.text = "Buy and sell goods"
+			var m_name: String = str(_selection_world_node.get_meta("display_name", "Merchant"))
+			if m_name.strip_edges().is_empty():
+				m_name = "Merchant"
+			_bb_title.text = m_name
+			_bb_subtitle.text = "Merchant · %s" % String(_selection_world_id)
 			_bb_portrait.texture = null
 			_bb_fallback.color = Color(0.95, 0.78, 0.24, 1.0)
 			_bb_fallback.visible = true
@@ -5643,6 +5444,14 @@ func _refresh_bc_action_row() -> void:
 		)
 		_bc_btn_trade.visible = show_trade
 		_bc_btn_trade.disabled = not show_trade
+	if _bc_btn_talk != null:
+		var show_talk: bool = (
+			_selection_portrait_source == "world"
+			and (_selection_world_kind == "npc" or _selection_world_kind == "merchant")
+			and _selection_world_node is Node2D
+		)
+		_bc_btn_talk.visible = show_talk
+		_bc_btn_talk.disabled = not show_talk
 	var busy_cast: bool = _spell_cast_busy and (_spell_cast_attacker_id == _focus_character_id)
 	_bc_btn_attack.disabled = (show_primary and not can_strike) or busy_cast
 	if show_primary:
@@ -6228,10 +6037,24 @@ func _build_inspect_text() -> String:
 		lines.append("Use Loot to view this corpse's contents.")
 	elif (
 		_selection_portrait_source == "world"
+		and _selection_world_kind == "npc"
+		and _selection_world_node != null
+	):
+		lines.append("[b]NPC[/b]")
+		var npc_disp: String = str(
+			_selection_world_node.get_meta("display_name", String(_selection_world_id))
+		)
+		lines.append("Name: %s" % npc_disp)
+		lines.append("Id: %s" % String(_selection_world_id))
+		lines.append("Right-click → Talk to converse or advance quests.")
+	elif (
+		_selection_portrait_source == "world"
 		and _selection_world_kind == "merchant"
 		and _selection_world_node != null
 	):
 		lines.append("[b]Merchant[/b]")
+		var m_disp: String = str(_selection_world_node.get_meta("display_name", "Merchant"))
+		lines.append("Name: %s" % m_disp)
 		lines.append("Id: %s" % String(_selection_world_id))
 		lines.append("This merchant buys and sells goods.")
 		lines.append("Currency: unlimited")
@@ -6270,6 +6093,17 @@ func _build_inspect_text() -> String:
 			acc += "\n"
 		acc += lines[i]
 	return acc
+
+
+func _on_bc_talk_pressed() -> void:
+	if not (
+		_selection_portrait_source == "world"
+		and (_selection_world_kind == "npc" or _selection_world_kind == "merchant")
+		and _selection_world_node is Node2D
+	):
+		_append_command_feed("[ui] Select an NPC in the world (Panel B.b) to talk.")
+		return
+	_talk_to_npc_node(_selection_world_node as Node2D)
 
 
 func _on_bc_inspect_pressed() -> void:
