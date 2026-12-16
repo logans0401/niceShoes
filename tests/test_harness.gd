@@ -97,6 +97,9 @@ func _run_all() -> int:
 	if not _test_main_shell_script_loads():
 		push_error("test_harness: main shell script failed to load")
 		return 1
+	if not _test_quest_log_text_wraps():
+		push_error("test_harness: quest log text wrap failed")
+		return 1
 	if not _test_automation_priority_order():
 		push_error("test_harness: automation priority failed")
 		return 1
@@ -628,6 +631,32 @@ func _test_main_shell_script_loads() -> bool:
 	## stays blank and party login/creation never runs.
 	var scr: Script = load("res://ui/main_shell.gd") as Script
 	return scr != null
+
+
+func _test_quest_log_text_wraps() -> bool:
+	## ItemList clipped titles on both edges. The log must wrap inside Panel D.
+	var packed: PackedScene = load("res://ui/main_shell.tscn") as PackedScene
+	if packed == null:
+		return false
+	var shell: Node = packed.instantiate()
+	var hint: Label = shell.find_child("QuestHint", true, false) as Label
+	var desc: RichTextLabel = shell.get_node_or_null("%QuestDescription") as RichTextLabel
+	var rows: Node = shell.get_node_or_null("%QuestPlaceholderList")
+	var scroll: ScrollContainer = (
+		shell.find_child("QuestListScroll", true, false) as ScrollContainer
+	)
+	var ok := (
+		hint != null
+		and hint.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART
+		and desc != null
+		and desc.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART
+		and not desc.fit_content
+		and rows is VBoxContainer
+		and scroll != null
+		and scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED
+	)
+	shell.free()
+	return ok
 
 
 func _load_world_map_scene() -> PackedScene:

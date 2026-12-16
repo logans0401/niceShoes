@@ -720,23 +720,34 @@ theme_override_constants/separation = 6
 
 [node name="QuestHint" type="Label" parent="Margin/RootColumn/MidRow/RightColumn/PanelD_Info/PanelD_VBox/PanelDBody/TabContentStack/PanelDQuestHost/QuestBody"]
 layout_mode = 2
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(0.78, 0.8, 0.84, 1)
+autowrap_mode = 3
 text = "Select a quest to read details. Abandon is only available for quests in progress."
 
-[node name="QuestPlaceholderList" type="ItemList" parent="Margin/RootColumn/MidRow/RightColumn/PanelD_Info/PanelD_VBox/PanelDBody/TabContentStack/PanelDQuestHost/QuestBody"]
-unique_name_in_owner = true
+[node name="QuestListScroll" type="ScrollContainer" parent="Margin/RootColumn/MidRow/RightColumn/PanelD_Info/PanelD_VBox/PanelDBody/TabContentStack/PanelDQuestHost/QuestBody"]
 custom_minimum_size = Vector2(0, 120)
 layout_mode = 2
+size_flags_horizontal = 3
 size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="QuestPlaceholderList" type="VBoxContainer" parent="Margin/RootColumn/MidRow/RightColumn/PanelD_Info/PanelD_VBox/PanelDBody/TabContentStack/PanelDQuestHost/QuestBody/QuestListScroll"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
 
 [node name="QuestDescription" type="RichTextLabel" parent="Margin/RootColumn/MidRow/RightColumn/PanelD_Info/PanelD_VBox/PanelDBody/TabContentStack/PanelDQuestHost/QuestBody"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 72)
 layout_mode = 2
+size_flags_horizontal = 3
 size_flags_vertical = 3
 bbcode_enabled = true
-fit_content = true
+fit_content = false
 scroll_active = true
+autowrap_mode = 3
 theme_override_colors/default_color = Color(0.82, 0.84, 0.88, 1)
 theme_override_font_sizes/normal_font_size = 12
 

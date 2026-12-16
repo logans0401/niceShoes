@@ -59,7 +59,7 @@ const _WORLD_PICK_RADIUS_PX := 56.0
 @onready var _world_combat_panel: PanelContainer = %WorldCombatPanel
 @onready var _combat_feed: RichTextLabel = %CombatFeed
 @onready var _cards_hbox: HBoxContainer = %CharacterCardsHBox
-@onready var _quest_list: ItemList = %QuestPlaceholderList
+@onready var _quest_list: VBoxContainer = %QuestPlaceholderList
 @onready var _quest_description: RichTextLabel = %QuestDescription
 @onready var _btn_quest_abandon: Button = %BtnQuestAbandon
 @onready var _btn_log_in: Button = %BtnLogIn
@@ -113,6 +113,8 @@ var _passive_mana_elapsed: Dictionary = {}
 ## Must fit shell Button styleboxes (content margins + font); same for enabled and disabled so row height never jumps.
 const _PROGRESSION_ROW_MIN_HEIGHT_PX := 42
 const _PROGRESSION_RAISE_BTN_MIN_HEIGHT_PX := 32
+var _quest_row_group: ButtonGroup = ButtonGroup.new()
+var _selected_quest_id: StringName = &""
 var _tab_button_group: ButtonGroup = ButtonGroup.new()
 var _tab_index: int = 0
 const _AUTOMATION_PANEL_REVISION: int = 12
@@ -625,8 +627,13 @@ func _spawn_party_cards() -> void:
 
 
 func _connect_quest_panel_widgets() -> void:
-	_quest_list.item_selected.connect(_on_quest_list_item_selected)
 	_btn_quest_abandon.pressed.connect(_on_quest_abandon_pressed)
+	_quest_row_group.allow_unpress = false
+	if _quest_description != null:
+		_quest_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_quest_description.fit_content = false
+		_quest_description.scroll_active = true
+		_quest_description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 
 func bind_quest_system(system: QuestSystem) -> void:
@@ -657,15 +664,16 @@ func _on_quest_state_changed(_qid: StringName, _st: int) -> void:
 
 
 func _rebuild_quest_panel() -> void:
-	var prev_id: StringName = &""
-	var sel: PackedInt32Array = _quest_list.get_selected_items()
-	if not sel.is_empty():
-		var meta: Variant = _quest_list.get_item_metadata(int(sel[0]))
-		if meta is StringName:
-			prev_id = meta
-	_quest_list.clear()
-	_quest_description.clear()
-	_btn_quest_abandon.disabled = true
+	if _quest_list == null:
+		return
+	var prev_id: StringName = _selected_quest_id
+	for child in _quest_list.get_children():
+		_quest_list.remove_child(child)
+		child.free()
+	if _quest_description != null:
+		_quest_description.clear()
+	if _btn_quest_abandon != null:
+		_btn_quest_abandon.disabled = true
 	if _quest == null:
 		return
 	var rows: Array = _quest.get_journal_rows_ordered()
@@ -684,39 +692,42 @@ func _rebuild_quest_panel() -> void:
 				prefix = "[Failed] "
 			_:
 				prefix = ""
-		var line: int = _quest_list.add_item(prefix + title)
-		_quest_list.set_item_metadata(line, qid)
-	if prev_id != &"":
-		for i in range(_quest_list.item_count):
-			if _quest_list.get_item_metadata(i) == prev_id:
-				_quest_list.select(i)
-				_on_quest_list_item_selected(i)
-				break
+		var btn := Button.new()
+		btn.text = prefix + title
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		btn.clip_text = false
+		btn.toggle_mode = true
+		btn.button_group = _quest_row_group
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.toggled.connect(_on_quest_row_toggled.bind(qid))
+		_quest_list.add_child(btn)
+		if qid == prev_id:
+			btn.set_pressed_no_signal(true)
+			_show_quest_detail(qid)
 
 
-func _on_quest_list_item_selected(index: int) -> void:
-	if _quest == null:
+func _on_quest_row_toggled(pressed_on: bool, qid: StringName) -> void:
+	if not pressed_on:
 		return
-	var qid_var: Variant = _quest_list.get_item_metadata(index)
-	if qid_var == null:
+	_selected_quest_id = qid
+	_show_quest_detail(qid)
+
+
+func _show_quest_detail(qid: StringName) -> void:
+	if _quest == null or _quest_description == null:
 		return
-	var qid: StringName = qid_var as StringName
 	_quest_description.clear()
-	_quest_description.add_text(_quest.get_quest_description(qid))
+	_quest_description.append_text(_quest.get_quest_description(qid))
 	var st: int = _quest.get_state(qid)
-	_btn_quest_abandon.disabled = (st != QuestSystem.QuestState.ACTIVE)
+	if _btn_quest_abandon != null:
+		_btn_quest_abandon.disabled = (st != QuestSystem.QuestState.ACTIVE)
 
 
 func _on_quest_abandon_pressed() -> void:
-	if _quest == null:
+	if _quest == null or _selected_quest_id == &"":
 		return
-	var sel: PackedInt32Array = _quest_list.get_selected_items()
-	if sel.is_empty():
-		return
-	var qid_var: Variant = _quest_list.get_item_metadata(int(sel[0]))
-	if qid_var == null:
-		return
-	_quest.abandon(qid_var as StringName)
+	_quest.abandon(_selected_quest_id)
 
 
 func _connect_group_controls() -> void:
