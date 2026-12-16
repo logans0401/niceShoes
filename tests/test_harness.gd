@@ -91,6 +91,9 @@ func _run_all() -> int:
 	if not _test_overview_camera_on_millhaven_spawn():
 		push_error("test_harness: overview camera spawn failed")
 		return 1
+	if not _test_main_shell_script_loads():
+		push_error("test_harness: main shell script failed to load")
+		return 1
 	if not _test_automation_priority_order():
 		push_error("test_harness: automation priority failed")
 		return 1
@@ -615,6 +618,13 @@ func _test_automation_bound_leader_and_portal_companions() -> bool:
 	if hop_far.get("portal_id", &"") != &"south_gate":
 		return false
 	return true
+
+
+func _test_main_shell_script_loads() -> bool:
+	## A missing function is a parse error: the shell never attaches, so the world
+	## stays blank and party login/creation never runs.
+	var scr: Script = load("res://ui/main_shell.gd") as Script
+	return scr != null
 
 
 func _test_overview_camera_on_millhaven_spawn() -> bool:

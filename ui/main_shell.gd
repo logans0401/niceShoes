@@ -200,7 +200,7 @@ func _ready() -> void:
 	_connect_automation_panel_widgets()
 	_connect_character_bar_widgets()
 	_apply_tab_index(0, false)
-	_refresh_automation_status()
+	_refresh_automation_context_label()
 	_refresh_zone_label()
 	if _world_viewport_container != null:
 		_world_viewport_container.gui_input.connect(_on_world_viewport_container_gui_input)
