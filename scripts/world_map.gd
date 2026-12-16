@@ -72,14 +72,29 @@ func _ensure_overview_camera() -> void:
 	call_deferred(&"_make_overview_current")
 
 
-func _make_overview_current() -> void:
+func _make_overview_current() -> bool:
 	if _overview_camera == null or not is_instance_valid(_overview_camera):
-		return
+		return false
+	## A character who just arrived already owns the view. Do not steal it back to the spawn.
+	if _has_enabled_actor_camera():
+		return false
 	if not _overview_camera.enabled or not _overview_camera.is_inside_tree():
-		return
+		return false
 	_overview_camera.make_current()
 	_overview_camera.reset_smoothing()
 	_overview_camera.force_update_scroll()
+	return true
+
+
+func _has_enabled_actor_camera() -> bool:
+	var actors := get_node_or_null("Actors") as Node2D
+	if actors == null:
+		return false
+	for child in actors.get_children():
+		var cam := child.get_node_or_null("Camera2D") as Camera2D
+		if cam != null and cam.enabled:
+			return true
+	return false
 
 
 func _on_overview_viewport_resized() -> void:

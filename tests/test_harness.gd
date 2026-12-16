@@ -91,6 +91,9 @@ func _run_all() -> int:
 	if not _test_overview_camera_on_millhaven_spawn():
 		push_error("test_harness: overview camera spawn failed")
 		return 1
+	if not _test_overview_yields_to_actor_camera():
+		push_error("test_harness: overview camera yielded to actor failed")
+		return 1
 	if not _test_main_shell_script_loads():
 		push_error("test_harness: main shell script failed to load")
 		return 1
@@ -627,8 +630,12 @@ func _test_main_shell_script_loads() -> bool:
 	return scr != null
 
 
+func _load_world_map_scene() -> PackedScene:
+	return load("res://maps/world_map.tscn") as PackedScene
+
+
 func _test_overview_camera_on_millhaven_spawn() -> bool:
-	var packed: PackedScene = load("res://maps/world_map.tscn") as PackedScene
+	var packed: PackedScene = _load_world_map_scene()
 	if packed == null:
 		return false
 	var map: Node = packed.instantiate()
@@ -639,6 +646,36 @@ func _test_overview_camera_on_millhaven_spawn() -> bool:
 	var ok := cam != null and cam.enabled and cam.position.distance_to(spawn) < 0.5
 	map.free()
 	return ok
+
+
+func _test_overview_yields_to_actor_camera() -> bool:
+	## Portal loads call the overview camera again. It must not retake the view
+	## once the arriving character's camera is enabled.
+	var packed: PackedScene = _load_world_map_scene()
+	var actor_packed: PackedScene = load("res://maps/world_actor.tscn") as PackedScene
+	if packed == null or actor_packed == null:
+		return false
+	var map: Node = packed.instantiate()
+	root.add_child(map)
+	map.call("configure", &"millhaven")
+	var actor: Node = actor_packed.instantiate()
+	var actors: Node = map.get_node_or_null("Actors")
+	if actors == null:
+		map.free()
+		return false
+	actors.add_child(actor)
+	var cam: Camera2D = actor.get_node_or_null("Camera2D") as Camera2D
+	if cam == null:
+		map.free()
+		return false
+	cam.enabled = true
+	var yielded: bool = bool(map.call("_has_enabled_actor_camera"))
+	var claimed: bool = bool(map.call("_make_overview_current"))
+	cam.enabled = false
+	var released: bool = not bool(map.call("_has_enabled_actor_camera"))
+	actor.free()
+	map.free()
+	return yielded and released and not claimed
 
 
 func _test_automation_priority_order() -> bool:

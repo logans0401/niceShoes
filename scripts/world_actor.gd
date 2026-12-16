@@ -110,6 +110,8 @@ func set_controlled(on: bool) -> void:
 func snap_follow_camera() -> void:
 	if _cam == null or not is_instance_valid(_cam):
 		return
+	if is_controlled and _cam.enabled and _cam.is_inside_tree():
+		_cam.make_current()
 	_cam.reset_smoothing()
 	_cam.force_update_scroll()
 
