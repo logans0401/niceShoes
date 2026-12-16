@@ -88,6 +88,9 @@ func _run_all() -> int:
 	if not _test_automation_bound_leader_and_portal_companions():
 		push_error("test_harness: automation binding / portal companions failed")
 		return 1
+	if not _test_overview_camera_on_millhaven_spawn():
+		push_error("test_harness: overview camera spawn failed")
+		return 1
 	if not _test_automation_priority_order():
 		push_error("test_harness: automation priority failed")
 		return 1
@@ -612,6 +615,20 @@ func _test_automation_bound_leader_and_portal_companions() -> bool:
 	if hop_far.get("portal_id", &"") != &"south_gate":
 		return false
 	return true
+
+
+func _test_overview_camera_on_millhaven_spawn() -> bool:
+	var packed: PackedScene = load("res://maps/world_map.tscn") as PackedScene
+	if packed == null:
+		return false
+	var map: Node = packed.instantiate()
+	root.add_child(map)
+	map.call("configure", &"millhaven")
+	var cam: Camera2D = map.get_node_or_null("OverviewCamera") as Camera2D
+	var spawn: Vector2 = WorldCatalogScr.default_spawn_position(&"millhaven")
+	var ok := cam != null and cam.enabled and cam.position.distance_to(spawn) < 0.5
+	map.free()
+	return ok
 
 
 func _test_automation_priority_order() -> bool:

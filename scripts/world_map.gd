@@ -27,6 +27,7 @@ signal portal_body_entered(
 
 var _map_id: StringName = &""
 var _portal_nodes: Dictionary = {}
+var _overview_camera: Camera2D = null
 
 
 func configure(map_id: StringName) -> void:
@@ -39,6 +40,7 @@ func configure(map_id: StringName) -> void:
 	_spawn_portals()
 	_spawn_npcs()
 	_spawn_enemies()
+	_ensure_overview_camera()
 
 
 func get_map_id() -> StringName:
@@ -47,6 +49,57 @@ func get_map_id() -> StringName:
 
 func get_actors_root() -> Node2D:
 	return $Actors as Node2D
+
+
+## Holds the view on the login spawn until a controlled character's camera takes over.
+func _ensure_overview_camera() -> void:
+	var cam := get_node_or_null("OverviewCamera") as Camera2D
+	if cam == null:
+		cam = Camera2D.new()
+		cam.name = "OverviewCamera"
+		add_child(cam)
+	_overview_camera = cam
+	var map_id := _map_id if _map_id != &"" else WorldCatalog.START_MAP_ID
+	cam.position = WorldCatalog.default_spawn_position(map_id)
+	cam.position_smoothing_enabled = false
+	cam.enabled = true
+	_apply_overview_zoom()
+	_make_overview_current()
+	var vp := get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_on_overview_viewport_resized):
+		vp.size_changed.connect(_on_overview_viewport_resized)
+	call_deferred(&"_apply_overview_zoom")
+	call_deferred(&"_make_overview_current")
+
+
+func _make_overview_current() -> void:
+	if _overview_camera == null or not is_instance_valid(_overview_camera):
+		return
+	if not _overview_camera.enabled or not _overview_camera.is_inside_tree():
+		return
+	_overview_camera.make_current()
+	_overview_camera.reset_smoothing()
+	_overview_camera.force_update_scroll()
+
+
+func _on_overview_viewport_resized() -> void:
+	_apply_overview_zoom()
+
+
+func _apply_overview_zoom() -> void:
+	if _overview_camera == null or not is_instance_valid(_overview_camera):
+		return
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var size := vp.get_visible_rect().size
+	if size.x < 8.0 or size.y < 8.0:
+		var sub := vp as SubViewport
+		size = Vector2(sub.size) if sub != null else Vector2(960, 540)
+	var z: float = GameConstants.default_camera_zoom_for_viewport(size)
+	if z > 0.0:
+		z = clampf(z, GameConstants.CAMERA_ZOOM_MIN, GameConstants.CAMERA_ZOOM_MAX)
+		_overview_camera.zoom = Vector2(z, z)
 
 
 func get_portal_position(portal_id: StringName) -> Vector2:

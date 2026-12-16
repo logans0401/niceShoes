@@ -99,8 +99,11 @@ func set_controlled(on: bool) -> void:
 	if _cam != null:
 		_cam.enabled = on
 		if on:
+			_cam.make_current()
+			_apply_default_play_zoom()
 			snap_follow_camera()
 			call_deferred(&"_apply_default_play_zoom")
+			call_deferred(&"snap_follow_camera")
 
 
 ## Snap Camera2D after teleports — position smoothing otherwise lags from the pre-move spot.
@@ -208,7 +211,13 @@ func _physics_process(delta: float) -> void:
 		else:
 			_apply_meditation_ticks(delta)
 			return
-	## Hunt pathing overrides manual control while the shell is steering toward a target.
+	if is_controlled and _movement_input() != Vector2.ZERO:
+		_hunt_nav_active = false
+		if _nav_agent != null:
+			_nav_agent.target_position = global_position
+		super._physics_process(delta)
+		return
+	## Hunt pathing and follow velocity run for the controlled character too, unless movement keys are held.
 	if _hunt_nav_active and _nav_agent != null:
 		if _nav_agent.is_navigation_finished():
 			velocity = velocity.move_toward(Vector2.ZERO, friction * delta)
@@ -227,13 +236,12 @@ func _physics_process(delta: float) -> void:
 				velocity = combined
 		move_and_slide()
 		return
-	if is_controlled:
-		_automation_velocity = Vector2.ZERO
-		super._physics_process(delta)
-		return
 	if _automation_velocity.length_squared() > 4.0:
 		velocity = _automation_velocity
 		move_and_slide()
+		return
+	if is_controlled:
+		super._physics_process(delta)
 		return
 	velocity = velocity.move_toward(Vector2.ZERO, friction * delta)
 	move_and_slide()

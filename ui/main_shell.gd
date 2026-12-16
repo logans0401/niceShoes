@@ -11,8 +11,6 @@ const _COMMAND_FEED_MAX_LINES := 80
 const _MELEE_RANGE_PX := 56.0
 const _AUTO_GROUP_PREFIX := "group:"
 const _OPTION_POPUP_MIN_HEIGHT_PX := 100
-const _AutomationQueueRowScr: Script = preload("res://ui/automation_queue_row.gd")
-const _AutomationQueueTaskLabelScr: Script = preload("res://ui/automation_queue_task_label.gd")
 const _MISSILE_RANGE_PX := 190.0
 const _SPELL_CAST_RANGE_PX := 200.0
 const _NO_TARGET_RETRY_MS := 1000
@@ -51,13 +49,9 @@ const _WORLD_PICK_RADIUS_PX := 56.0
 @onready var _d_quest_host: Control = %PanelDQuestHost
 @onready var _d_automation_host: Control = %PanelDAutomationHost
 @onready var _automation_status: Label = %AutomationStatus
-@onready var _automation_runner_select: OptionButton = %AutomationRunnerSelect
-@onready var _automation_active: RichTextLabel = %AutomationActive
-@onready var _automation_queue_host: VBoxContainer = %AutomationQueueHost
-@onready var _automation_previous: ItemList = %AutomationPrevious
-@onready var _automation_status_log: ItemList = %AutomationStatusLog
-@onready var _btn_interrupt: Button = %BtnInterrupt
-@onready var _btn_resume: Button = %BtnResume
+@onready var _btn_follow: Button = %BtnFollow
+@onready var _btn_assist: Button = %BtnAssist
+@onready var _btn_stop_automation: Button = %BtnStop
 @onready var _command_feed: RichTextLabel = %CommandFeed
 @onready var _world_command_overlay: RichTextLabel = %WorldCommandOverlay
 @onready var _world_combat_overlay: RichTextLabel = %WorldCombatOverlay
@@ -121,9 +115,8 @@ const _PROGRESSION_ROW_MIN_HEIGHT_PX := 42
 const _PROGRESSION_RAISE_BTN_MIN_HEIGHT_PX := 32
 var _tab_button_group: ButtonGroup = ButtonGroup.new()
 var _tab_index: int = 0
-const _AUTOMATION_PANEL_REVISION: int = 11
+const _AUTOMATION_PANEL_REVISION: int = 12
 var _automation_tab_built_revision: int = 0
-var _lbl_automation_context: Label = null
 
 ## Duplicated from the shell theme so OptionButton popups can override internal ScrollContainer without affecting layout height.
 var _option_popup_theme: Theme
@@ -381,7 +374,7 @@ func _ensure_focus_in_active_roster() -> void:
 	_focus_character_id = ids[0]
 	if _inventory_panel != null and _inventory_panel.has_method("switch_character"):
 		_inventory_panel.switch_character(_focus_character_id)
-	_sync_runner_dropdown_to_id(_focus_character_id)
+	_bind_automation_runner_to_focus()
 	_rebuild_progression_panels()
 	_ensure_view_map_for_focus()
 	_refresh_feed_labels()
@@ -533,9 +526,6 @@ func _apply_shell_theme() -> void:
 	if _group_selector != null:
 		_group_selector.get_popup().theme = _option_popup_theme
 		_wire_option_button_popup(_group_selector)
-	if _automation_runner_select != null:
-		_automation_runner_select.get_popup().theme = _option_popup_theme
-		_wire_option_button_popup(_automation_runner_select)
 	_hud_health.add_theme_stylebox_override("fill", fill_hp)
 	_hud_stamina.add_theme_stylebox_override("fill", fill_st)
 	_hud_mana.add_theme_stylebox_override("fill", fill_mn)
@@ -738,11 +728,9 @@ func _connect_group_controls() -> void:
 
 
 func _connect_automation_panel_widgets() -> void:
-	_automation_runner_select.item_selected.connect(_on_automation_runner_selected)
-	if _automation_queue_host.has_signal("reorder_requested"):
-		_automation_queue_host.reorder_requested.connect(_on_automation_queue_reorder)
-	_btn_interrupt.pressed.connect(_on_automation_interrupt_pressed)
-	_btn_resume.pressed.connect(_on_automation_resume_pressed)
+	_btn_follow.pressed.connect(_on_automation_follow_pressed)
+	_btn_assist.pressed.connect(_on_automation_assist_pressed)
+	_btn_stop_automation.pressed.connect(_on_automation_clear_queue_pressed)
 
 
 func _connect_character_bar_widgets() -> void:
@@ -866,7 +854,7 @@ func _on_new_group_pressed() -> void:
 	else:
 		gid = StringName(str(gid_variant))
 	_refresh_group_selector()
-	_populate_runner_options()
+	_bind_automation_runner_to_focus()
 	_refresh_party_cards()
 	_append_command_feed(
 		(
@@ -1320,8 +1308,8 @@ func _on_creation_confirmed() -> void:
 	_rebuild_progression_panels()
 	_refresh_hud_vitals()
 	_refresh_login_button_states()
-	_sync_runner_dropdown_to_id(_focus_character_id)
-	_populate_runner_options()
+	_bind_automation_runner_to_focus()
+	_bind_automation_runner_to_focus()
 	_append_command_feed('[ui] Created "%s" — use Log in when ready to spawn them.' % n, new_id)
 
 
@@ -2549,7 +2537,7 @@ func bind_automation_system(
 		_automation.status_logged.connect(_on_automation_status_logged)
 		_automation.assist_world_pulse.connect(_on_assist_world_pulse)
 	_refresh_group_selector()
-	_populate_runner_options()
+	_bind_automation_runner_to_focus()
 	_on_automation_queue_changed()
 	_refresh_party_cards()
 	_sync_automation_to_panel_b_selection()
@@ -2560,7 +2548,7 @@ func bind_automation_system(
 func _on_group_roster_changed(_group_id: StringName) -> void:
 	_refresh_party_cards()
 	_sync_world_actors()
-	_populate_runner_options()
+	_bind_automation_runner_to_focus()
 
 
 func _on_active_group_changed(_group_id: StringName) -> void:
@@ -2888,7 +2876,7 @@ func _automation_bound_leader(cid: StringName) -> StringName:
 
 func _blocks_solo_portal_travel(cid: StringName) -> bool:
 	## Assigned followers wait for their leader instead of stepping through a gate alone.
-	if cid == &"" or cid == _focus_character_id:
+	if cid == &"":
 		return false
 	var leader_id: StringName = _automation_bound_leader(cid)
 	if leader_id == &"" or leader_id == cid or not _character_is_logged_in(leader_id):
@@ -2902,8 +2890,6 @@ func _portal_companion_ids(traveler_id: StringName, from_map: StringName) -> Arr
 	var present: Array = []
 	var bound: Dictionary = {}
 	var skip: Dictionary = {}
-	if _focus_character_id != &"" and _focus_character_id != traveler_id:
-		skip[_focus_character_id] = true
 	var sources: Array = []
 	if _registry != null and _registry.has_method("list_character_ids"):
 		for listed_id in _registry.list_character_ids():
@@ -3154,7 +3140,7 @@ func _travel_character_to_map(
 		)
 	## Controlled/focus traveler: load their destination and put the camera on them.
 	## Also treat "is_controlled" walker as the view owner when focus id mismatches.
-	var follow_traveler: bool = cid == _focus_character_id
+	var follow_traveler: bool = cid == _focus_character_id or companions.has(_focus_character_id)
 	if not follow_traveler and _world_actor_by_id.has(cid):
 		var walker: Node = _world_actor_by_id[cid] as Node
 		if walker != null and walker.get("is_controlled") == true:
@@ -3629,12 +3615,7 @@ func _apply_follow_movement(_delta: float) -> void:
 		var vel := Vector2.ZERO
 		var use_nav: bool = false
 		var task_var: Variant = _automation.get_active_task_for(cid)
-		if (
-			task_var != null
-			and task_var is AutomationSystem.AutomationTask
-			and node is Node2D
-			and cid != _focus_character_id
-		):
+		if task_var != null and task_var is AutomationSystem.AutomationTask and node is Node2D:
 			var at: AutomationSystem.AutomationTask = task_var as AutomationSystem.AutomationTask
 			if (
 				at.type == AutomationSystem.TaskType.FOLLOW_CHARACTER
@@ -3649,7 +3630,7 @@ func _apply_follow_movement(_delta: float) -> void:
 				node.set_hunt_navigation_active(false)
 		elif node.has_method("set_hunt_navigation_active"):
 			node.set_hunt_navigation_active(false)
-		if use_nav or cid == _focus_character_id:
+		if use_nav:
 			node.set_automation_velocity(Vector2.ZERO)
 		else:
 			node.set_automation_velocity(vel)
@@ -3914,75 +3895,32 @@ func _on_buy_skill_pressed(skill_id: StringName) -> void:
 func _ensure_automation_tab_controls() -> void:
 	if _automation_tab_built_revision >= _AUTOMATION_PANEL_REVISION:
 		return
-	var prev_scroll: int = 0
-	for child in _d_automation_host.get_children():
-		if child is ScrollContainer:
-			prev_scroll = (child as ScrollContainer).scroll_vertical
-			break
 	_automation_tab_built_revision = _AUTOMATION_PANEL_REVISION
 	for c in _d_automation_host.get_children():
 		c.queue_free()
-	_lbl_automation_context = null
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 4)
 	margin.add_theme_constant_override("margin_right", 4)
 	margin.add_theme_constant_override("margin_top", 4)
 	margin.add_theme_constant_override("margin_bottom", 4)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
-	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var hint := Label.new()
-	hint.text = (
-		"Follow and Assist apply to the runner in Panel E. "
-		+ "The command locks to the character selected in Panel B when you press the button. "
-		+ "Switching who you control does not retarget them. "
-		+ "While you control the runner, you move them yourself. "
-		+ "They take the same portal as the character they are assigned to."
-	)
+	hint.text = "Follow and Assist are in Panel E. They use the character selected in Panel B.b."
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(hint)
-	_lbl_automation_context = Label.new()
-	_lbl_automation_context.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	v.add_child(_lbl_automation_context)
-	var row_actions := HBoxContainer.new()
-	row_actions.add_theme_constant_override("separation", 8)
-	var btn_follow := Button.new()
-	btn_follow.text = "Follow selected player"
-	btn_follow.pressed.connect(_on_automation_follow_pressed)
-	var btn_assist := Button.new()
-	btn_assist.text = "Assist"
-	btn_assist.pressed.connect(_on_automation_assist_pressed)
-	var btn_stop := Button.new()
-	btn_stop.text = "Stop"
-	btn_stop.pressed.connect(_on_automation_clear_queue_pressed)
-	row_actions.add_child(btn_follow)
-	row_actions.add_child(btn_assist)
-	row_actions.add_child(btn_stop)
-	v.add_child(row_actions)
-	margin.add_child(v)
-	var automation_scroll := ScrollContainer.new()
-	automation_scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
-	automation_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	automation_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	automation_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	automation_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	automation_scroll.add_child(margin)
-	_d_automation_host.add_child(automation_scroll)
-	if prev_scroll > 0:
-		automation_scroll.scroll_vertical = prev_scroll
-	_refresh_automation_context_label()
+	margin.add_child(hint)
+	_d_automation_host.add_child(margin)
 
 
-func _drafting_automation_character_id() -> StringName:
-	return _resolve_runner_to_character_id(_current_runner_id)
+func _bb_selected_character_id() -> StringName:
+	if _selection_portrait_source != "world" or _selection_world_kind != "actor":
+		return &""
+	return _selection_world_id
 
 
 func _automation_ui_log_character_id() -> StringName:
-	var cid: StringName = _drafting_automation_character_id()
-	if cid == &"":
-		cid = _focus_character_id
-	return cid
+	if _focus_character_id != &"":
+		return _focus_character_id
+	return _current_runner_id
 
 
 func _on_automation_follow_pressed() -> void:
@@ -3996,22 +3934,30 @@ func _on_automation_assist_pressed() -> void:
 func _issue_party_command(task_type: int) -> void:
 	if _automation == null:
 		return
-	var cid: StringName = _drafting_automation_character_id()
+	var cid: StringName = _focus_character_id
 	if cid == &"":
 		_append_command_feed(
-			"[ui] Pick a character in the runner list first.",
+			"[ui] Control a character, then press Follow or Assist.",
 			_automation_ui_log_character_id(),
 		)
 		return
-	var leader: StringName = _focus_character_id
-	if leader == &"" or leader == cid:
+	var leader: StringName = _bb_selected_character_id()
+	if leader == &"":
 		_append_command_feed(
-			"[ui] Select a different character in Panel B, then press Follow or Assist.",
+			"[ui] Select a character in Panel B.b, then press Follow or Assist.",
 			cid,
 		)
 		return
-	_automation.clear_queue(_current_runner_id)
-	_automation.set_dispatch_held(_current_runner_id, false)
+	if leader == cid:
+		_append_command_feed(
+			"[ui] Select a different character in Panel B.b.",
+			cid,
+		)
+		return
+	_current_runner_id = cid
+	_automation.ensure_runner(cid)
+	_automation.clear_queue(cid)
+	_automation.set_dispatch_held(cid, false)
 	var t := AutomationSystem.AutomationTask.new()
 	t.type = task_type
 	t.interruptible = true
@@ -4033,65 +3979,71 @@ func _issue_party_command(task_type: int) -> void:
 			),
 			cid,
 		)
-	_automation.enqueue_for(_current_runner_id, t)
+	_automation.enqueue_for(cid, t)
+	_refresh_automation_context_label()
 
 
 func _on_automation_clear_queue_pressed() -> void:
 	if _automation == null:
 		return
-	_automation.clear_queue(_current_runner_id)
+	var cid: StringName = _focus_character_id
+	if cid == &"":
+		cid = _current_runner_id
+	_automation.clear_queue(cid)
 	_append_command_feed(
-		"[ui] Stopped automation for %s." % String(_current_runner_id),
-		_automation_ui_log_character_id(),
+		"[ui] Stopped automation for %s." % _character_label(cid),
+		cid,
 	)
+	_refresh_automation_context_label()
 
 
 func _refresh_automation_context_label() -> void:
-	if _lbl_automation_context == null:
+	if _automation_status == null:
 		return
 	var lines: PackedStringArray = PackedStringArray()
-	lines.append("Runner (Panel E): %s" % String(_current_runner_id))
-	var self_cid: StringName = _drafting_automation_character_id()
-	if self_cid != &"":
-		var nm: String = String(self_cid)
-		if _registry != null:
-			var dres: Resource = _registry.get_character(self_cid)
-			if dres != null:
-				nm = str(dres.user_name)
-		lines.append("Commanded character: %s" % nm)
-	var leader_name: String = "none"
+	var you := "none"
 	if _focus_character_id != &"":
-		leader_name = _character_label(_focus_character_id)
-	lines.append("Selected player (new commands): %s" % leader_name)
-	lines.append("Current assignment: %s" % _automation_assignment_label(self_cid))
-	lines.append("Follow and Assist stay on the character you assigned, including through portals.")
-	_lbl_automation_context.text = "\n".join(lines)
+		you = _character_label(_focus_character_id)
+	lines.append("You control: %s" % you)
+	var bb_id: StringName = _bb_selected_character_id()
+	var bb := "none"
+	if bb_id != &"":
+		bb = _character_label(bb_id)
+	elif _selection_portrait_source == "world" and _selection_world_kind != "none":
+		bb = "not a character"
+	lines.append("Panel B.b: %s" % bb)
+	var any_order := false
+	if _registry != null and _registry.has_method("list_character_ids"):
+		for raw in _registry.list_character_ids():
+			var oid := StringName(str(raw))
+			var assignment: String = _automation_assignment_label(oid)
+			if assignment == "none":
+				continue
+			any_order = true
+			lines.append("%s — %s" % [_character_label(oid), assignment])
+	if not any_order:
+		lines.append("No follow or assist orders.")
+	_automation_status.text = "\n".join(lines)
 
 
 func _sync_automation_to_panel_b_selection() -> void:
-	if _focus_character_id == &"":
-		return
-	_sync_runner_dropdown_to_id(_focus_character_id)
+	_bind_automation_runner_to_focus()
 
 
-func _sync_runner_dropdown_to_id(cid: StringName) -> void:
-	if cid == &"":
-		return
-	_current_runner_id = cid
-	if _automation != null:
-		_automation.ensure_runner(cid)
-	_automation_runner_select.set_block_signals(true)
-	var found: bool = false
-	for i in range(_automation_runner_select.item_count):
-		var m: Variant = _automation_runner_select.get_item_metadata(i)
-		if StringName(str(m)) == cid:
-			_automation_runner_select.select(i)
-			found = true
-			break
-	if not found:
-		_automation_runner_select.select(maxi(0, _automation_runner_select.item_count - 1))
-	_automation_runner_select.set_block_signals(false)
-	_refresh_automation_panel()
+func _bind_automation_runner_to_focus() -> void:
+	if _focus_character_id != &"":
+		_current_runner_id = _focus_character_id
+		if _automation != null:
+			_automation.ensure_runner(_focus_character_id)
+	_refresh_automation_context_label()
+
+
+func _on_automation_runner_queue_changed(_runner_id: StringName) -> void:
+	_refresh_automation_context_label()
+
+
+func _on_automation_queue_changed() -> void:
+	_refresh_automation_context_label()
 
 
 func _on_party_add_pressed(slot_index: int) -> void:
@@ -4621,7 +4573,7 @@ func _on_party_card_pressed(slot_index: int) -> void:
 	if _inventory_panel != null and _inventory_panel.has_method("switch_character"):
 		_inventory_panel.switch_character(_focus_character_id)
 	_sync_selection_visual_only()
-	_sync_runner_dropdown_to_id(_focus_character_id)
+	_bind_automation_runner_to_focus()
 	_rebuild_progression_panels()
 	_refresh_hud_vitals()
 	_refresh_login_button_states()
@@ -4648,238 +4600,6 @@ func _sync_selection_visual_only() -> void:
 		var c: Node = _party_cards[j]
 		if c.has_method("set_selected"):
 			c.set_selected(j == _selected_card_slot)
-
-
-func _populate_runner_options() -> void:
-	_automation_runner_select.set_block_signals(true)
-	_option_button_clear_all(_automation_runner_select)
-	if _registry != null and _registry.has_method("list_character_ids"):
-		for cid in _registry.list_character_ids():
-			_automation_runner_select.add_item("Char: %s" % String(cid))
-			_automation_runner_select.set_item_metadata(
-				_automation_runner_select.item_count - 1, cid
-			)
-	if _group_system != null and _group_system.has_method("list_group_ids"):
-		for gid in _group_system.list_group_ids():
-			_automation_runner_select.add_item("Group: %s" % String(gid))
-			(
-				_automation_runner_select
-				. set_item_metadata(
-					_automation_runner_select.item_count - 1,
-					AutomationSystem.group_runner_id(gid),
-				)
-			)
-	_automation_runner_select.add_item("Default runner")
-	_automation_runner_select.set_item_metadata(
-		_automation_runner_select.item_count - 1, &"default"
-	)
-	_automation_runner_select.set_block_signals(false)
-	if _focus_character_id != &"":
-		_sync_runner_dropdown_to_id(_focus_character_id)
-	elif _automation_runner_select.item_count > 0:
-		_automation_runner_select.set_block_signals(true)
-		_automation_runner_select.select(0)
-		var m0: Variant = _automation_runner_select.get_item_metadata(0)
-		if m0 is StringName:
-			_current_runner_id = m0
-		elif m0 is String:
-			_current_runner_id = StringName(m0)
-		else:
-			_current_runner_id = &"default"
-		if _automation != null:
-			_automation.ensure_runner(_current_runner_id)
-		_automation_runner_select.set_block_signals(false)
-		_refresh_automation_panel()
-
-
-func _on_automation_runner_selected(index: int) -> void:
-	var meta: Variant = _automation_runner_select.get_item_metadata(index)
-	if meta is StringName:
-		_current_runner_id = meta
-	elif meta is String:
-		_current_runner_id = StringName(meta)
-	else:
-		_current_runner_id = &"default"
-	if _automation != null:
-		_automation.ensure_runner(_current_runner_id)
-	_refresh_automation_panel()
-
-
-func _on_automation_runner_queue_changed(runner_id: StringName) -> void:
-	if runner_id == _current_runner_id:
-		_refresh_automation_panel()
-
-
-func _on_automation_queue_changed() -> void:
-	_refresh_automation_status()
-	_refresh_automation_panel()
-
-
-func _on_automation_queue_reorder(from_index: int, to_index: int) -> void:
-	if _automation == null:
-		return
-	if from_index == to_index:
-		_refresh_automation_panel()
-		return
-	_automation.reorder_queue_relative(_current_runner_id, from_index, to_index)
-	_refresh_automation_panel()
-
-
-func _on_automation_queue_continuous_toggled(pressed: bool, task_id: int) -> void:
-	if _automation == null:
-		return
-	_automation.set_queue_task_continuous(_current_runner_id, task_id, pressed)
-
-
-func _on_automation_queue_priority_changed(value: float, task_id: int) -> void:
-	if _automation == null:
-		return
-	_automation.set_task_priority_by_task_id(_current_runner_id, task_id, int(round(value)))
-
-
-func _on_automation_queue_interruptible_toggled(pressed: bool, task_id: int) -> void:
-	if _automation == null:
-		return
-	_automation.set_task_interruptible_by_task_id(_current_runner_id, task_id, pressed)
-
-
-func _on_automation_interrupt_pressed() -> void:
-	if _automation == null:
-		return
-	_automation.interrupt_active(_current_runner_id)
-
-
-func _on_automation_resume_pressed() -> void:
-	if _automation == null:
-		return
-	_automation.resume_suspended(_current_runner_id)
-
-
-func _refresh_automation_status() -> void:
-	if _automation == null:
-		_automation_status.text = "Summary: (no automation system)"
-		return
-	var ids: PackedStringArray = _automation.list_runner_ids()
-	var busy: int = 0
-	for rid in ids:
-		if _automation.get_active_task_for(rid) != null:
-			busy += 1
-	_automation_status.text = "Summary: %d runner(s), %d active" % [ids.size(), busy]
-
-
-func _refresh_automation_panel() -> void:
-	if _automation == null:
-		_automation_active.text = "—"
-		for c in _automation_queue_host.get_children():
-			c.queue_free()
-		_automation_previous.clear()
-		_automation_status_log.clear()
-		return
-	var active: Variant = _automation.get_active_task_for(_current_runner_id)
-	if active != null and active is AutomationSystem.AutomationTask:
-		var at: AutomationSystem.AutomationTask = active as AutomationSystem.AutomationTask
-		_automation_active.text = (
-			"[b]%s[/b]  prio=%d  int=%s  id=%d\n[i]%s[/i]"
-			% [
-				_automation_task_name(at.type),
-				at.priority,
-				"y" if at.interruptible else "n",
-				at.task_id,
-				at.label,
-			]
-		)
-	else:
-		var susp: Array = _automation.get_suspended_snapshot_for(_current_runner_id)
-		if not susp.is_empty():
-			var t: AutomationSystem.AutomationTask = (
-				susp[susp.size() - 1] as AutomationSystem.AutomationTask
-			)
-			_automation_active.text = "(none active; last suspended: [i]%s[/i])" % t.label
-		else:
-			_automation_active.text = "—"
-
-	for c in _automation_queue_host.get_children():
-		c.queue_free()
-	var q: Array = _automation.get_queue_snapshot_for(_current_runner_id)
-	var qi: int = 0
-	for tq in q:
-		if tq is AutomationSystem.AutomationTask:
-			var qt: AutomationSystem.AutomationTask = tq as AutomationSystem.AutomationTask
-			var row := HBoxContainer.new()
-			row.set_script(_AutomationQueueRowScr)
-			row.row_index = qi
-			row.add_theme_constant_override("separation", 6)
-			row.custom_minimum_size.y = 28
-			var prio_box := SpinBox.new()
-			prio_box.custom_minimum_size = Vector2(74, 0)
-			prio_box.min_value = -32
-			prio_box.max_value = 64
-			prio_box.step = 1
-			prio_box.rounded = true
-			prio_box.allow_lesser = true
-			prio_box.allow_greater = true
-			prio_box.set_block_signals(true)
-			prio_box.value = float(qt.priority)
-			prio_box.set_block_signals(false)
-			var tid_prio: int = qt.task_id
-			prio_box.value_changed.connect(_on_automation_queue_priority_changed.bind(tid_prio))
-			var chk_int := CheckBox.new()
-			chk_int.text = "Int"
-			chk_int.tooltip_text = "Interruptible (eligible for preempt / reactive interrupts)."
-			chk_int.focus_mode = Control.FOCUS_NONE
-			chk_int.set_block_signals(true)
-			chk_int.button_pressed = qt.interruptible
-			chk_int.set_block_signals(false)
-			var tid_intr: int = qt.task_id
-			chk_int.toggled.connect(_on_automation_queue_interruptible_toggled.bind(tid_intr))
-			var chk_loop := CheckBox.new()
-			chk_loop.text = "Loop"
-			chk_loop.tooltip_text = "When checked, this task is queued again after it completes successfully."
-			chk_loop.focus_mode = Control.FOCUS_NONE
-			chk_loop.set_block_signals(true)
-			chk_loop.button_pressed = qt.continuous
-			chk_loop.set_block_signals(false)
-			var tid_loop: int = qt.task_id
-			chk_loop.toggled.connect(_on_automation_queue_continuous_toggled.bind(tid_loop))
-			var lbl_q := Label.new()
-			lbl_q.set_script(_AutomationQueueTaskLabelScr)
-			lbl_q.row_index = qi
-			lbl_q.text = "%s  %s" % [_automation_task_name(qt.type), qt.label]
-			lbl_q.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			lbl_q.mouse_default_cursor_shape = Control.CURSOR_MOVE
-			row.add_child(prio_box)
-			row.add_child(chk_int)
-			row.add_child(chk_loop)
-			row.add_child(lbl_q)
-			_automation_queue_host.add_child(row)
-			qi += 1
-
-	_automation_previous.clear()
-	var prev: Array = _automation.get_previous_tasks_for(_current_runner_id)
-	for i in range(prev.size() - 1, -1, -1):
-		var row: Dictionary = prev[i] as Dictionary
-		var ok: bool = bool(row.get("success", false))
-		var lbl: String = str(row.get("label", ""))
-		var typ: int = int(row.get("type", 0))
-		_automation_previous.add_item(
-			"%s  %s  %s" % ["ok" if ok else "x", _automation_task_name(typ), lbl]
-		)
-
-	_automation_status_log.clear()
-	for line in _automation.get_status_messages_for(_current_runner_id):
-		_automation_status_log.add_item(line)
-
-	_refresh_automation_context_label()
-
-
-func _automation_task_name(task_type: int) -> String:
-	match task_type:
-		AutomationSystem.TaskType.FOLLOW_CHARACTER:
-			return "FOLLOW"
-		AutomationSystem.TaskType.ASSIST_COMBAT:
-			return "ASSIST"
-		_:
-			return "UNKNOWN"
 
 
 func _container_local_to_world_2d(container_local: Vector2) -> Vector2:
@@ -5047,7 +4767,7 @@ func _on_inventory_panel_setup_completed() -> void:
 	_refresh_login_button_states()
 	_sync_world_actors()
 	_refresh_group_selector()
-	_populate_runner_options()
+	_bind_automation_runner_to_focus()
 	_refresh_panel_b_auxiliary()
 	_refresh_feed_labels()
 
