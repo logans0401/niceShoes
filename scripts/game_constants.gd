@@ -24,6 +24,10 @@ const MAP_SMALL_TILES_Y := 30
 const FOLLOW_MIN_SEPARATION_TILES := 1
 ## Follow: after catching up, resume chasing only when the leader is at least this many tiles away (hysteresis).
 const FOLLOW_RESUME_CHASE_TILES := 3
+## Assist heal: cast when the selected player's health is at or below this fraction of max.
+const ASSIST_HEAL_HP_RATIO := 0.92
+## Assist heal: minimum time between heals from the same assisting character (milliseconds).
+const ASSIST_HEAL_COOLDOWN_MS := 1600
 
 ## Hunt / assist: navigation targets sit on a ring around the enemy (fraction of melee reach) when multiple party members want the same target.
 const HUNT_ENGAGEMENT_RING_FRACTION := 0.82

@@ -547,12 +547,30 @@ func _test_item_magic_spell_pool() -> bool:
 
 func _test_automation() -> bool:
 	var auto = AutomationSystemScr.new()
-	var idle = AutomationSystemScr.AutomationTask.new()
-	idle.type = AutomationSystemScr.TaskType.IDLE
-	idle.label = "unit_idle"
-	auto.enqueue(idle)
-	auto.tick(0.016)
-	var ok: bool = auto.get_active_task() == null
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.label = "follow"
+	auto.enqueue(follow)
+	for _i in range(4):
+		auto.tick(0.016)
+	var active: Variant = auto.get_active_task()
+	if active == null or not active is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	if at.type != AutomationSystemScr.TaskType.FOLLOW_CHARACTER:
+		_free_node(auto)
+		return false
+	var retired_runner := &"retired"
+	var retired = AutomationSystemScr.AutomationTask.new()
+	retired.type = 99
+	retired.label = "retired_catalog"
+	auto.enqueue_for(retired_runner, retired)
+	auto.tick_all(0.016)
+	var ok: bool = (
+		auto.get_active_task_for(retired_runner) == null
+		and not auto.get_previous_tasks_for(retired_runner).is_empty()
+	)
 	_free_node(auto)
 	return ok
 
@@ -560,25 +578,32 @@ func _test_automation() -> bool:
 func _test_automation_priority_order() -> bool:
 	var auto = AutomationSystemScr.new()
 	var rid := &"prio_unit"
-	var w = AutomationSystemScr.AutomationTask.new()
-	w.type = AutomationSystemScr.TaskType.WAIT
-	w.priority = 1
-	w.data["sim_ticks"] = 1
-	w.label = "wait"
-	var h = AutomationSystemScr.AutomationTask.new()
-	h.type = AutomationSystemScr.TaskType.HUNT
-	h.priority = 10
-	h.data["sim_only"] = true
-	h.data["sim_ticks"] = 1
-	h.label = "hunt"
-	auto.enqueue_for(rid, w)
-	auto.enqueue_for(rid, h)
-	for _i in range(16):
-		auto.tick_all(0.01)
-	var prev: Array = auto.get_previous_tasks_for(rid)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.priority = 1
+	follow.label = "follow"
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.priority = 10
+	assist.label = "assist"
+	auto.enqueue_for(rid, follow)
+	auto.enqueue_for(rid, assist)
+	auto.tick_all(0.01)
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	var queued: Array = auto.get_queue_snapshot_for(rid)
+	if queued.size() != 1 or not queued[0] is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var queued_task: AutomationSystemScr.AutomationTask = (
+		queued[0] as AutomationSystemScr.AutomationTask
+	)
 	var ok: bool = (
-		prev.size() == 2
-		and int((prev[0] as Dictionary).get("type")) == AutomationSystemScr.TaskType.HUNT
+		at.type == AutomationSystemScr.TaskType.ASSIST_COMBAT
+		and queued_task.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
 	)
 	_free_node(auto)
 	return ok
@@ -587,12 +612,11 @@ func _test_automation_priority_order() -> bool:
 func _test_automation_interrupt_resume() -> bool:
 	var auto = AutomationSystemScr.new()
 	var rid := &"irq_unit"
-	var w = AutomationSystemScr.AutomationTask.new()
-	w.type = AutomationSystemScr.TaskType.WAIT
-	w.interruptible = true
-	w.data["sim_ticks"] = 5
-	w.label = "long_wait"
-	auto.enqueue_for(rid, w)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.interruptible = true
+	follow.label = "follow"
+	auto.enqueue_for(rid, follow)
 	auto.tick_all(0.01)
 	if auto.get_active_task_for(rid) == null:
 		_free_node(auto)
@@ -606,15 +630,18 @@ func _test_automation_interrupt_resume() -> bool:
 	if not auto.resume_suspended(rid):
 		_free_node(auto)
 		return false
-	for _i in range(32):
-		auto.tick_all(0.01)
-	if auto.get_active_task_for(rid) != null:
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
 		_free_node(auto)
 		return false
-	var prev: Array = auto.get_previous_tasks_for(rid)
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	for _i in range(8):
+		auto.tick_all(0.01)
+	var still: Variant = auto.get_active_task_for(rid)
 	var ok: bool = (
-		not prev.is_empty()
-		and str((prev[prev.size() - 1] as Dictionary).get("label")) == "long_wait"
+		at.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+		and still != null
+		and (still as AutomationSystemScr.AutomationTask).label == "follow"
 	)
 	_free_node(auto)
 	return ok
@@ -624,73 +651,79 @@ func _test_automation_queue_preemption_resume() -> bool:
 	var auto = AutomationSystemScr.new()
 	auto.queue_preempts_lower_priority_active = true
 	var rid := &"preempt_u"
-	var wait = AutomationSystemScr.AutomationTask.new()
-	wait.type = AutomationSystemScr.TaskType.WAIT
-	wait.priority = 1
-	wait.interruptible = true
-	wait.data["sim_ticks"] = 99
-	wait.label = "long_wait"
-	var hunt = AutomationSystemScr.AutomationTask.new()
-	hunt.type = AutomationSystemScr.TaskType.HUNT
-	hunt.priority = 10
-	hunt.interruptible = true
-	hunt.data["sim_only"] = true
-	hunt.data["sim_ticks"] = 1
-	hunt.label = "hunt_prio"
-	auto.enqueue_for(rid, wait)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.priority = 1
+	follow.interruptible = true
+	follow.label = "follow"
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.priority = 10
+	assist.interruptible = true
+	assist.label = "assist"
+	auto.enqueue_for(rid, follow)
 	auto.tick_all(0.01)
 	if auto.get_active_task_for(rid) == null:
 		_free_node(auto)
 		return false
-	auto.enqueue_for(rid, hunt)
+	auto.enqueue_for(rid, assist)
 	auto.tick_all(0.01)
-	var a2: Variant = auto.get_active_task_for(rid)
-	if a2 == null or not a2 is AutomationSystemScr.AutomationTask:
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
 		_free_node(auto)
 		return false
-	var at2: AutomationSystemScr.AutomationTask = a2 as AutomationSystemScr.AutomationTask
-	if at2.type != AutomationSystemScr.TaskType.HUNT:
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	if at.type != AutomationSystemScr.TaskType.ASSIST_COMBAT:
 		_free_node(auto)
 		return false
-	for _i in range(64):
-		auto.tick_all(0.01)
-	var a3: Variant = auto.get_active_task_for(rid)
-	if a3 == null or not a3 is AutomationSystemScr.AutomationTask:
+	if not auto.resume_suspended(rid):
 		_free_node(auto)
 		return false
-	var at3: AutomationSystemScr.AutomationTask = a3 as AutomationSystemScr.AutomationTask
-	var ok2: bool = at3.type == AutomationSystemScr.TaskType.WAIT
+	var resumed: Variant = auto.get_active_task_for(rid)
+	if resumed == null or not resumed is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at2: AutomationSystemScr.AutomationTask = resumed as AutomationSystemScr.AutomationTask
+	var ok: bool = at2.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
 	_free_node(auto)
-	return ok2
+	return ok
 
 
 func _test_automation_enqueue_interruptible_high_priority_resume() -> bool:
 	var auto = AutomationSystemScr.new()
 	var rid := &"ehq_u"
-	var f = AutomationSystemScr.AutomationTask.new()
-	f.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
-	f.interruptible = true
-	f.label = "follow"
-	var sup = AutomationSystemScr.AutomationTask.new()
-	sup.type = AutomationSystemScr.TaskType.SUPPORT_ALLY
-	sup.interruptible = true
-	sup.label = "burst"
-	sup.data["ally_id"] = "ally"
-	sup.data["sim_ticks"] = 1
-	auto.enqueue_for(rid, f)
+	var follow = AutomationSystemScr.AutomationTask.new()
+	follow.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	follow.interruptible = true
+	follow.label = "follow"
+	var assist = AutomationSystemScr.AutomationTask.new()
+	assist.type = AutomationSystemScr.TaskType.ASSIST_COMBAT
+	assist.interruptible = true
+	assist.label = "assist"
+	auto.enqueue_for(rid, follow)
 	auto.tick_all(0.01)
 	if auto.get_active_task_for(rid) == null:
 		_free_node(auto)
 		return false
-	auto.enqueue_interruptible_high_priority(rid, sup)
-	for _j in range(80):
-		auto.tick_all(0.01)
-	var a: Variant = auto.get_active_task_for(rid)
-	if a == null or not a is AutomationSystemScr.AutomationTask:
+	auto.enqueue_interruptible_high_priority(rid, assist)
+	auto.tick_all(0.01)
+	var active: Variant = auto.get_active_task_for(rid)
+	if active == null or not active is AutomationSystemScr.AutomationTask:
 		_free_node(auto)
 		return false
-	var at: AutomationSystemScr.AutomationTask = a as AutomationSystemScr.AutomationTask
-	var ok: bool = at.type == AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+	var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+	if at.type != AutomationSystemScr.TaskType.ASSIST_COMBAT:
+		_free_node(auto)
+		return false
+	if not auto.resume_suspended(rid):
+		_free_node(auto)
+		return false
+	var resumed: Variant = auto.get_active_task_for(rid)
+	if resumed == null or not resumed is AutomationSystemScr.AutomationTask:
+		_free_node(auto)
+		return false
+	var at2: AutomationSystemScr.AutomationTask = resumed as AutomationSystemScr.AutomationTask
+	var ok: bool = at2.label == "follow"
 	_free_node(auto)
 	return ok
 
@@ -698,36 +731,29 @@ func _test_automation_enqueue_interruptible_high_priority_resume() -> bool:
 func _test_automation_four_character_simulation() -> bool:
 	var auto = AutomationSystemScr.new()
 	var types := [
-		AutomationSystemScr.TaskType.HUNT,
-		AutomationSystemScr.TaskType.SEARCH_LOOT,
-		AutomationSystemScr.TaskType.COMPLETE_QUEST,
-		AutomationSystemScr.TaskType.SELL_EXCESS_LOOT,
+		AutomationSystemScr.TaskType.FOLLOW_CHARACTER,
+		AutomationSystemScr.TaskType.ASSIST_COMBAT,
+		AutomationSystemScr.TaskType.FOLLOW_CHARACTER,
+		AutomationSystemScr.TaskType.ASSIST_COMBAT,
 	]
-	var labels := ["hunt", "loot", "quest", "sell"]
+	var labels := ["follow", "assist", "follow", "assist"]
 	for i in range(4):
 		var rid := StringName("sim_char_%d" % i)
 		var t = AutomationSystemScr.AutomationTask.new()
 		t.type = types[i]
 		t.label = labels[i]
-		t.data["sim_ticks"] = 2
-		if t.type == AutomationSystemScr.TaskType.HUNT:
-			t.data["sim_only"] = true
-		if t.type == AutomationSystemScr.TaskType.SEARCH_LOOT:
-			t.data["loot_filter"] = {"item_id": &"scrap"}
-		if t.type == AutomationSystemScr.TaskType.COMPLETE_QUEST:
-			t.data["quest_id"] = "demo_quest"
-		if t.type == AutomationSystemScr.TaskType.SELL_EXCESS_LOOT:
-			t.data["merchant_id"] = "default_merchant"
 		auto.enqueue_for(rid, t)
-	for _i in range(48):
+	for _i in range(8):
 		auto.tick_all(0.01)
 	var ok: bool = true
 	for i in range(4):
 		var rid := StringName("sim_char_%d" % i)
-		if auto.get_active_task_for(rid) != null:
+		var active: Variant = auto.get_active_task_for(rid)
+		if active == null or not active is AutomationSystemScr.AutomationTask:
 			ok = false
 			break
-		if auto.get_previous_tasks_for(rid).is_empty():
+		var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+		if at.type != types[i]:
 			ok = false
 			break
 	_free_node(auto)
@@ -744,10 +770,8 @@ func _test_automation_four_runners_simultaneous() -> bool:
 	]
 	for rid in rids:
 		var t = AutomationSystemScr.AutomationTask.new()
-		t.type = AutomationSystemScr.TaskType.NAVIGATE_MAP
-		t.data["sim_ticks"] = 3
-		t.data["map_id"] = "map_test"
-		t.label = "nav"
+		t.type = AutomationSystemScr.TaskType.FOLLOW_CHARACTER
+		t.label = "follow"
 		auto.enqueue_for(rid, t)
 	auto.tick_all(0.001)
 	var active_count: int = 0
@@ -757,11 +781,16 @@ func _test_automation_four_runners_simultaneous() -> bool:
 	if active_count != 4:
 		_free_node(auto)
 		return false
-	for _i in range(64):
+	for _i in range(8):
 		auto.tick_all(0.01)
 	var ok: bool = true
 	for rid in rids:
-		if auto.get_active_task_for(rid) != null:
+		var active: Variant = auto.get_active_task_for(rid)
+		if active == null or not active is AutomationSystemScr.AutomationTask:
+			ok = false
+			break
+		var at: AutomationSystemScr.AutomationTask = active as AutomationSystemScr.AutomationTask
+		if at.type != AutomationSystemScr.TaskType.FOLLOW_CHARACTER:
 			ok = false
 			break
 	_free_node(auto)
